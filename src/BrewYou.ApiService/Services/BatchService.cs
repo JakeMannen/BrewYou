@@ -1322,7 +1322,9 @@ public class BatchService : IBatchService
             {
                 var targetSensorStage = newStage == BrewStage.Condition ? BrewStage.Condition : BrewStage.Ferment;
                 var existingFermSensors = batch.SensorAssignments
-                    .Where(sa => sa.Stage == targetSensorStage || sa.Stage == null)
+                    .Where(sa => sa.Stage == targetSensorStage ||
+                                 sa.Stage == null ||
+                                 (newStage == BrewStage.Condition && selectedFermentationSensor == null && sa.Stage == BrewStage.Ferment))
                     .ToList();
                 if (existingFermSensors.Count > 0)
                 {
@@ -2143,6 +2145,7 @@ public class BatchService : IBatchService
         }
         else if (oldIsHistorical && !targetIsHistorical && BatchLifecycle.IsLiveStatus(effectiveStatus) && batch.SensorAssignments.Count > 0)
         {
+            var batchHasConditionSensor = batch.SensorAssignments.Any(c => c.Stage == BrewStage.Condition);
             foreach (var existingSa in batch.SensorAssignments)
             {
                 var occupiedByOtherBatch = await _db.BatchSensorAssignments
@@ -2154,7 +2157,11 @@ public class BatchService : IBatchService
                         (existing.Batch.Status == BatchStatus.Brewing ||
                          existing.Batch.Status == BatchStatus.Fermenting ||
                          existing.Batch.Status == BatchStatus.Conditioning) &&
-                        (existing.Stage == null || existingSa.Stage == null || existing.Stage == existingSa.Stage));
+                        (existing.Stage == null ||
+                         existingSa.Stage == null ||
+                         existing.Stage == existingSa.Stage ||
+                         (existing.Stage == BrewStage.Ferment && existingSa.Stage == BrewStage.Condition && !existing.Batch.SensorAssignments.Any(c => c.Stage == BrewStage.Condition)) ||
+                         (existing.Stage == BrewStage.Condition && existingSa.Stage == BrewStage.Ferment && !batchHasConditionSensor)));
 
                 if (occupiedByOtherBatch)
                 {
@@ -2898,7 +2905,11 @@ public class BatchService : IBatchService
                         (existing.Batch.Status == BatchStatus.Brewing ||
                          existing.Batch.Status == BatchStatus.Fermenting ||
                          existing.Batch.Status == BatchStatus.Conditioning) &&
-                        (existing.Stage == null || targetStage == null || existing.Stage == targetStage));
+                        (existing.Stage == null ||
+                         targetStage == null ||
+                         existing.Stage == targetStage ||
+                         (existing.Stage == BrewStage.Ferment && targetStage == BrewStage.Condition && !existing.Batch.SensorAssignments.Any(c => c.Stage == BrewStage.Condition)) ||
+                         (existing.Stage == BrewStage.Condition && targetStage == BrewStage.Ferment)));
 
                 if (occupiedByOtherBatch)
                 {

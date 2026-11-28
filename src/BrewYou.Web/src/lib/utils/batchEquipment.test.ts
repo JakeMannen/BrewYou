@@ -162,6 +162,83 @@ describe('batchEquipment shared helpers', () => {
 			expect(resolveStageEquipment(batch, equipmentList, 'Package')?.id).toBe(keg.id);
 		});
 
+		it('carries over a Ferment-scoped sensor into Condition when no explicit Condition sensor exists', () => {
+			const conditionSensor = makeEq({
+				id: 'sensor-cond',
+				name: 'Tilt Condition',
+				type: 'Sensor',
+				subtype: 'Tilt'
+			});
+			const listWithCond = [...equipmentList, conditionSensor];
+
+			const carryoverBatch = makeBatchDetail({
+				status: 'Conditioning',
+				currentStage: 'Condition',
+				fermenterId: fermenter.id,
+				sensorAssignments: [
+					{
+						id: 'sa-ferm-only',
+						equipmentId: sensor.id,
+						equipmentName: sensor.name,
+						stage: 'Ferment',
+						batchMashStepId: null
+					}
+				]
+			});
+			expect(resolveStageEquipment(carryoverBatch, listWithCond, 'Condition')?.id).toBe(sensor.id);
+			expect(
+				getBatchActiveStageEquipmentIds({
+					...makeBatchSummary({
+						id: 'b-cond-carry',
+						status: 'Conditioning',
+						currentStage: 'Condition',
+						fermenterId: fermenter.id
+					}),
+					sensorAssignments: [{ equipmentId: sensor.id, stage: 'Ferment' }]
+				})
+			).toEqual([fermenter.id, sensor.id]);
+
+			// When an explicit Condition sensor exists, it supersedes the Ferment-scoped sensor
+			const explicitCondBatch = makeBatchDetail({
+				status: 'Conditioning',
+				currentStage: 'Condition',
+				fermenterId: fermenter.id,
+				sensorAssignments: [
+					{
+						id: 'sa-ferm-only',
+						equipmentId: sensor.id,
+						equipmentName: sensor.name,
+						stage: 'Ferment',
+						batchMashStepId: null
+					},
+					{
+						id: 'sa-cond-only',
+						equipmentId: conditionSensor.id,
+						equipmentName: conditionSensor.name,
+						stage: 'Condition',
+						batchMashStepId: null
+					}
+				]
+			});
+			expect(resolveStageEquipment(explicitCondBatch, listWithCond, 'Condition')?.id).toBe(
+				conditionSensor.id
+			);
+			expect(
+				getBatchActiveStageEquipmentIds({
+					...makeBatchSummary({
+						id: 'b-cond-explicit',
+						status: 'Conditioning',
+						currentStage: 'Condition',
+						fermenterId: fermenter.id
+					}),
+					sensorAssignments: [
+						{ equipmentId: sensor.id, stage: 'Ferment' },
+						{ equipmentId: conditionSensor.id, stage: 'Condition' }
+					]
+				})
+			).toEqual([fermenter.id, conditionSensor.id]);
+		});
+
 		it('falls back to stage vessel when no sensor applies', () => {
 			const batch = makeBatchDetail({
 				boilerId: boiler.id,

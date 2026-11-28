@@ -81,7 +81,7 @@ public class TelemetrySensorConsistencyTests
     }
 
     [Fact]
-    public void ResolveMetricSource_ConditionWithOnlyFermentScopedSensor_FallsBackToFermenter()
+    public void ResolveMetricSource_ConditionWithOnlyFermentScopedSensor_CarriesOverFermentSensor()
     {
         const string userId = "resolver_user_2";
         var fermentOnlySensor = new Equipment { Id = Guid.NewGuid(), UserId = userId, Name = "Ferment Only", Type = EquipmentType.Sensor, Subtype = EquipmentSubtype.ISpindel };
@@ -100,6 +100,38 @@ public class TelemetrySensorConsistencyTests
             SensorAssignments =
             [
                 new BatchSensorAssignment { Id = Guid.NewGuid(), EquipmentId = fermentOnlySensor.Id, Equipment = fermentOnlySensor, Stage = BrewStage.Ferment }
+            ]
+        };
+
+        var source = BatchTelemetryResolver.ResolveMetricSource(batch, BrewStage.Condition);
+        source.SourceKind.Should().Be(BatchMetricSourceKind.Sensor);
+        source.PrimarySensor.Should().BeSameAs(fermentOnlySensor);
+        source.Sensors.Select(s => s.Id).Should().Equal(fermentOnlySensor.Id);
+        BatchTelemetryResolver.IsEquipmentSupersededBySensor(batch, BrewStage.Condition, fermenter.Id).Should().BeTrue();
+        BatchTelemetryResolver.IsEquipmentSupersededBySensor(batch, BrewStage.Condition, fermentOnlySensor.Id).Should().BeFalse();
+        BatchTelemetryResolver.ResolvePrimaryCellarSensor(batch).Should().BeSameAs(fermentOnlySensor);
+    }
+
+    [Fact]
+    public void ResolveMetricSource_ConditionWithOnlyMashScopedSensor_FallsBackToFermenter()
+    {
+        const string userId = "resolver_user_3";
+        var mashOnlySensor = new Equipment { Id = Guid.NewGuid(), UserId = userId, Name = "Mash Probe", Type = EquipmentType.Sensor, Subtype = EquipmentSubtype.GenericSensor };
+        var fermenter = new Equipment { Id = Guid.NewGuid(), UserId = userId, Name = "Conical 1", Type = EquipmentType.Fermenter };
+
+        var batch = new Batch
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            BatchCode = "B-RES-03",
+            Name = "Resolver Batch 3",
+            CurrentStage = BrewStage.Condition,
+            Status = BatchStatus.Conditioning,
+            FermenterId = fermenter.Id,
+            Fermenter = fermenter,
+            SensorAssignments =
+            [
+                new BatchSensorAssignment { Id = Guid.NewGuid(), EquipmentId = mashOnlySensor.Id, Equipment = mashOnlySensor, Stage = BrewStage.Mash }
             ]
         };
 
@@ -302,6 +334,107 @@ public class TelemetrySensorConsistencyTests
         batchAfterSensor.CurrentGravity.Should().Be(1.010m);
         batchAfterSensor.MeasuredFg.Should().Be(1.010m);
         batchAfterSensor.FermentationSteps.Single().ActualTemperatureC.Should().Be(2.1m);
+    }
+
+    [Fact]
+    public async Task TelemetryIngest_ConditionStageWithFermentScopedSensor_CarriesOverAndBlocksFermenterOverwrite()
+    {
+        using var db = CreateDb();
+        var broadcast = new TelemetryBroadcastService(NullLogger<TelemetryBroadcastService>.Instance);
+        var throttler = new TelemetryThrottlingService(TimeSpan.Zero);
+        using var httpClient = new HttpClient(new StubHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
+        var telemetryService = new TelemetryService(db, new StubHttpClientFactory(httpClient), broadcast, throttler, NullLogger<TelemetryService>.Instance);
+
+        var userId = "brewer_cond_carryover";
+        var setup = new BrewerySetup { Id = Guid.NewGuid(), UserId = userId, Name = "Main", IsDefault = true };
+        var fermToken = "ferm-token-carryover";
+        var sensorToken = "sensor-token-carryover";
+
+        var fermenter = new Equipment
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            BrewerySetupId = setup.Id,
+            Name = "Conical Carryover",
+            Type = EquipmentType.Fermenter,
+            ConnectionType = EquipmentConnectionType.HttpPush,
+            ConnectionToken = EquipmentService.HashConnectionToken(fermToken)
+        };
+        var sensor = new Equipment
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            BrewerySetupId = setup.Id,
+            Name = "iSpindel Ferment Carryover",
+            Type = EquipmentType.Sensor,
+            Subtype = EquipmentSubtype.ISpindel,
+            ConnectionType = EquipmentConnectionType.HttpPush,
+            ConnectionToken = EquipmentService.HashConnectionToken(sensorToken)
+        };
+
+        var batch = new Batch
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            BrewerySetupId = setup.Id,
+            BatchCode = "B-2026-11-28-CARRY",
+            Name = "Cold Crash Lager",
+            BeerStyle = "Pilsner",
+            Status = BatchStatus.Conditioning,
+            CurrentStage = BrewStage.Condition,
+            BrewDate = DateOnly.FromDateTime(DateTime.UtcNow),
+            TargetOg = 1.048m,
+            MeasuredOg = 1.048m,
+            CurrentGravity = 1.011m,
+            MeasuredFg = 1.011m,
+            FermenterId = fermenter.Id
+        };
+        batch.FermentationSteps.Add(new BatchFermentationStep
+        {
+            Id = Guid.NewGuid(),
+            BatchId = batch.Id,
+            StepOrder = 1,
+            Name = "Lagering",
+            Type = FermentationStepType.Conditioning,
+            TargetTemperatureC = 1.0m,
+            ActualTemperatureC = 4.0m,
+            DurationDays = 14
+        });
+
+        db.BrewerySetups.Add(setup);
+        db.Equipment.AddRange(fermenter, sensor);
+        db.Batches.Add(batch);
+        db.BatchSensorAssignments.Add(new BatchSensorAssignment
+        {
+            BatchId = batch.Id,
+            EquipmentId = sensor.Id,
+            Stage = BrewStage.Ferment
+        });
+        await db.SaveChangesAsync();
+
+        // Fermenter telemetry must be superseded by the carried-over Ferment-scoped sensor
+        using (var fermDoc = JsonDocument.Parse("{\"temperature\": 12.5, \"unit\": \"C\", \"gravity\": 1.022}"))
+        {
+            var fermRes = await telemetryService.IngestTelemetryAsync(fermToken, fermDoc.RootElement);
+            fermRes.Status.Should().Be(TelemetryIngestStatus.Success);
+        }
+
+        var batchAfterFerm = await db.Batches.Include(b => b.FermentationSteps).FirstAsync(b => b.Id == batch.Id);
+        batchAfterFerm.CurrentGravity.Should().Be(1.011m);
+        batchAfterFerm.MeasuredFg.Should().Be(1.011m);
+        batchAfterFerm.FermentationSteps.Single().ActualTemperatureC.Should().Be(4.0m);
+
+        // Ferment-scoped sensor telemetry must associate with the Conditioning batch and update metrics
+        using (var sensorDoc = JsonDocument.Parse("{\"name\":\"iSpindel\",\"temperature\": 1.4, \"temp_units\": \"C\", \"gravity\": 1.009}"))
+        {
+            var sensorRes = await telemetryService.IngestTelemetryAsync(sensorToken, sensorDoc.RootElement);
+            sensorRes.Status.Should().Be(TelemetryIngestStatus.Success);
+        }
+
+        var batchAfterSensor = await db.Batches.Include(b => b.FermentationSteps).FirstAsync(b => b.Id == batch.Id);
+        batchAfterSensor.CurrentGravity.Should().Be(1.009m);
+        batchAfterSensor.MeasuredFg.Should().Be(1.009m);
+        batchAfterSensor.FermentationSteps.Single().ActualTemperatureC.Should().Be(1.4m);
     }
 
     #endregion

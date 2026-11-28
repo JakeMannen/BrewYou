@@ -939,9 +939,9 @@ public class TelemetryService : ITelemetryService
         {
             if (isEligibleTelemetrySensor)
             {
-                // Find matching sensor assignment for this batch
-                var assignment = activeBatch.SensorAssignments
-                    .FirstOrDefault(sa => sa.EquipmentId == equipment.Id && (sa.Stage == null || sa.Stage == activeBatch.CurrentStage));
+                // Find matching sensor assignment for this batch (including Ferment -> Condition carryover)
+                var assignment = BatchTelemetryResolver.GetStageScopedSensorAssignments(activeBatch, activeBatch.CurrentStage)
+                    .FirstOrDefault(sa => sa.EquipmentId == equipment.Id);
 
                 if (assignment != null)
                 {

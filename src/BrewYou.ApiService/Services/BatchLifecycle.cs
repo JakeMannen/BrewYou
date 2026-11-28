@@ -70,29 +70,37 @@ public static class BatchLifecycle
               (b.CurrentStage == BrewStage.Package && b.PackagingVesselId == equipmentId) ||
               (isEligibleTelemetrySensor && b.SensorAssignments.Any(sa =>
                   sa.EquipmentId == equipmentId &&
-                  (sa.Stage == null || sa.Stage == b.CurrentStage))));
+                  (sa.Stage == null ||
+                   sa.Stage == b.CurrentStage ||
+                   (b.CurrentStage == BrewStage.Condition &&
+                    sa.Stage == BrewStage.Ferment &&
+                    !b.SensorAssignments.Any(c => c.Stage == BrewStage.Condition))))));
 
     public static Expression<Func<Batch, bool>> UsesAnyEquipmentInActiveStage(
         IReadOnlyCollection<Guid> targetIds,
         IReadOnlyCollection<Guid> assignedBatchIds) =>
-        b => !b.IsHistorical &&
-             (b.Status == BatchStatus.Brewing ||
-              b.Status == BatchStatus.Fermenting ||
-              b.Status == BatchStatus.Conditioning) &&
-             ((b.CurrentStage == BrewStage.Mash &&
-               ((b.HltId.HasValue && targetIds.Contains(b.HltId.Value)) ||
-                (b.MashTunId.HasValue && targetIds.Contains(b.MashTunId.Value)) ||
-                (b.BoilerId.HasValue && targetIds.Contains(b.BoilerId.Value)))) ||
-              (b.CurrentStage == BrewStage.Boil &&
-               b.BoilerId.HasValue && targetIds.Contains(b.BoilerId.Value)) ||
-              ((b.CurrentStage == BrewStage.Ferment || b.CurrentStage == BrewStage.Condition) &&
-               b.FermenterId.HasValue && targetIds.Contains(b.FermenterId.Value)) ||
-              (b.CurrentStage == BrewStage.Package &&
-               b.PackagingVesselId.HasValue && targetIds.Contains(b.PackagingVesselId.Value)) ||
-              assignedBatchIds.Contains(b.Id) ||
-              b.SensorAssignments.Any(sa =>
-                  targetIds.Contains(sa.EquipmentId) &&
-                  (sa.Stage == null || sa.Stage == b.CurrentStage)));
+        b => (!b.IsHistorical &&
+              (b.Status == BatchStatus.Brewing ||
+               b.Status == BatchStatus.Fermenting ||
+               b.Status == BatchStatus.Conditioning) &&
+              ((b.CurrentStage == BrewStage.Mash &&
+                ((b.HltId.HasValue && targetIds.Contains(b.HltId.Value)) ||
+                 (b.MashTunId.HasValue && targetIds.Contains(b.MashTunId.Value)) ||
+                 (b.BoilerId.HasValue && targetIds.Contains(b.BoilerId.Value)))) ||
+               (b.CurrentStage == BrewStage.Boil &&
+                b.BoilerId.HasValue && targetIds.Contains(b.BoilerId.Value)) ||
+               ((b.CurrentStage == BrewStage.Ferment || b.CurrentStage == BrewStage.Condition) &&
+                b.FermenterId.HasValue && targetIds.Contains(b.FermenterId.Value)) ||
+               (b.CurrentStage == BrewStage.Package &&
+                b.PackagingVesselId.HasValue && targetIds.Contains(b.PackagingVesselId.Value)) ||
+               b.SensorAssignments.Any(sa =>
+                   targetIds.Contains(sa.EquipmentId) &&
+                   (sa.Stage == null ||
+                    sa.Stage == b.CurrentStage ||
+                    (b.CurrentStage == BrewStage.Condition &&
+                     sa.Stage == BrewStage.Ferment &&
+                     !b.SensorAssignments.Any(c => c.Stage == BrewStage.Condition)))))) ||
+             (assignedBatchIds.Contains(b.Id) && b.Status != BatchStatus.Archived);
 
     /// <summary>
     /// Resolves the live batch ID currently using the given equipment in its active stage

@@ -412,6 +412,45 @@ describe('BatchEditModal — Post-Finish Batch Record Editing Logic (R2)', () =>
 			expect(resolveActiveStageSensorAssignment(batch, 'Mash')?.equipmentId).toBe('probe-global');
 		});
 
+		it('resolves Condition-scoped sensor in getPrimaryFermentationSensorAssignment', () => {
+			const condOnlyBatch: Pick<BatchDetailDto, 'sensorAssignments' | 'currentStage'> = {
+				currentStage: 'Condition',
+				sensorAssignments: [
+					{
+						id: 'sa-cond',
+						equipmentId: 'tilt-cond',
+						equipmentName: 'Tilt Condition',
+						stage: 'Condition',
+						batchMashStepId: null
+					}
+				]
+			};
+			expect(getPrimaryFermentationSensorAssignment(condOnlyBatch)?.equipmentId).toBe('tilt-cond');
+
+			const bothStagesBatch: Pick<BatchDetailDto, 'sensorAssignments' | 'currentStage'> = {
+				currentStage: 'Condition',
+				sensorAssignments: [
+					{
+						id: 'sa-ferm',
+						equipmentId: 'ispindel-ferm',
+						equipmentName: 'iSpindel Ferment',
+						stage: 'Ferment',
+						batchMashStepId: null
+					},
+					{
+						id: 'sa-cond',
+						equipmentId: 'tilt-cond',
+						equipmentName: 'Tilt Condition',
+						stage: 'Condition',
+						batchMashStepId: null
+					}
+				]
+			};
+			expect(getPrimaryFermentationSensorAssignment(bothStagesBatch)?.equipmentId).toBe(
+				'tilt-cond'
+			);
+		});
+
 		it('recognizes both Kegs and fillable Other vessels as packaging vessels', () => {
 			expect(isPackagingVesselEquipment({ type: 'Keg', subtype: 'Cornelius' })).toBe(true);
 			expect(isPackagingVesselEquipment({ type: 'Other', subtype: 'Carboy' })).toBe(true);

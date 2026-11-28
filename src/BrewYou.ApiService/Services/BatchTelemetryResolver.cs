@@ -32,9 +32,16 @@ public static class BatchTelemetryResolver
             return [];
         }
 
+        var carryFermentIntoCondition = stage == BrewStage.Condition &&
+            !batch.SensorAssignments.Any(sa => sa.Stage == BrewStage.Condition);
+
         return batch.SensorAssignments
-            .Where(sa => sa.Stage == stage || sa.Stage == null)
-            .OrderBy(sa => sa.Stage == stage ? 0 : 1)
+            .Where(sa => sa.Stage == stage ||
+                         (carryFermentIntoCondition && sa.Stage == BrewStage.Ferment) ||
+                         sa.Stage == null)
+            .OrderBy(sa => sa.Stage == stage
+                ? 0
+                : (carryFermentIntoCondition && sa.Stage == BrewStage.Ferment ? 1 : 2))
             .ThenBy(sa => sa.CreatedAt)
             .ThenBy(sa => sa.Id)
             .ToList();
