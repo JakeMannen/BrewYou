@@ -4,6 +4,7 @@ using BrewYou.ApiService.Data;
 using BrewYou.ApiService.Data.Entities;
 using BrewYou.ApiService.Endpoints;
 using BrewYou.ApiService.Services.Labels;
+using BrewYou.ApiService.Services.Telemetry;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -29,6 +30,7 @@ public class EquipmentService : IEquipmentService
     private readonly IMemoryCache? _cache;
     private readonly ILabelUrlSigner? _urlSigner;
     private readonly IBrewLinkService? _brewLinkService;
+    private readonly ITelemetryBroadcastService? _broadcastService;
 
     public EquipmentService(
         BrewYouDbContext db,
@@ -37,7 +39,8 @@ public class EquipmentService : IEquipmentService
         ILabelImageProcessor? imageProcessor = null,
         IMemoryCache? cache = null,
         ILabelUrlSigner? urlSigner = null,
-        IBrewLinkService? brewLinkService = null)
+        IBrewLinkService? brewLinkService = null,
+        ITelemetryBroadcastService? broadcastService = null)
     {
         _db = db;
         _logger = logger;
@@ -47,6 +50,7 @@ public class EquipmentService : IEquipmentService
         _cache = cache;
         _urlSigner = urlSigner;
         _brewLinkService = brewLinkService;
+        _broadcastService = broadcastService;
     }
 
     public async Task<(List<EquipmentDto> Items, PaginationMeta Pagination)> GetEquipmentListAsync(
@@ -483,6 +487,12 @@ public class EquipmentService : IEquipmentService
             }
         }
 
+        var preUpdateAuthorizedUserIds = EquipmentAccessHelper
+            .GetAuthorizedSetupUserIds(equipment)
+            .ToHashSet(StringComparer.Ordinal);
+        var affectedTapIds = new HashSet<Guid>();
+        var wasForceDecoupled = false;
+
         var targetSetupId = request.BrewerySetupId ?? equipment.BrewerySetupId;
         if (setupChanged)
         {
@@ -514,6 +524,7 @@ public class EquipmentService : IEquipmentService
                 {
                     tap.AssignedKegId = null;
                     tap.AssignedKeg = null;
+                    affectedTapIds.Add(tap.Id);
                 }
             }
         }
@@ -578,7 +589,13 @@ public class EquipmentService : IEquipmentService
                      b.PackagingVesselId == id && IsVesselRoleIncompatible(request.Type, subtype, BatchVesselSlot.PackagingVessel));
 
                 var sensorConflict =
-                    b.SensorAssignments.Any(sa => sa.EquipmentId == id && (sa.Stage == null || sa.Stage == b.CurrentStage)) &&
+                    b.SensorAssignments.Any(sa =>
+                        sa.EquipmentId == id &&
+                        (sa.Stage == null ||
+                         sa.Stage == b.CurrentStage ||
+                         (b.CurrentStage == BrewStage.Condition &&
+                          sa.Stage == BrewStage.Ferment &&
+                          !b.SensorAssignments.Any(c => c.Stage == BrewStage.Condition)))) &&
                     !IsEligibleTelemetrySensorRole(request.Type, subtype);
 
                 var assignedKegTapConflict =
@@ -599,6 +616,7 @@ public class EquipmentService : IEquipmentService
             var cleanupNow = DateTime.UtcNow;
             if (conflictingActiveBatches.Count > 0)
             {
+                wasForceDecoupled = true;
                 foreach (var b in conflictingActiveBatches)
                 {
                     if (b.HltId == id) b.HltId = null;
@@ -631,6 +649,12 @@ public class EquipmentService : IEquipmentService
 
                 currentVolume = 0m;
                 currentVolumeLiters = 0m;
+                if (equipment.ConnectionType == EquipmentConnectionType.None && !request.CurrentTemperatureC.HasValue)
+                {
+                    equipment.CurrentSpecificGravity = null;
+                    equipment.CurrentTemperatureC = null;
+                    equipment.TemperatureUpdatedAt = null;
+                }
             }
 
             // Reconcile past-stage / inactive batch references only when the new type/subtype makes the slot invalid (Rule K)
@@ -696,6 +720,7 @@ public class EquipmentService : IEquipmentService
             {
                 tap.AssignedKegId = null;
                 tap.AssignedKeg = null;
+                affectedTapIds.Add(tap.Id);
             }
             equipment.AssignedBatchId = null;
             equipment.AssignedBatch = null;
@@ -911,8 +936,102 @@ public class EquipmentService : IEquipmentService
             return (EquipmentAccessResult.DuplicateName, null, "An equipment item with this name already exists in this brewery setup.");
         }
 
+        if (wasForceDecoupled && _broadcastService != null)
+        {
+            await BroadcastForceDecoupledEquipmentAsync(
+                equipment,
+                previousType,
+                preUpdateAuthorizedUserIds,
+                affectedTapIds);
+        }
+
         _logger.LogInformation("Equipment {EquipmentId} updated by user {UserId}", equipment.Id, userId);
         return (EquipmentAccessResult.Success, ToDto(equipment, isOwner, newlyGeneratedPlainToken), null);
+    }
+
+    private async Task BroadcastForceDecoupledEquipmentAsync(
+        Equipment equipment,
+        EquipmentType previousType,
+        HashSet<string> preUpdateAuthorizedUserIds,
+        HashSet<Guid> affectedTapIds)
+    {
+        if (_broadcastService == null)
+        {
+            return;
+        }
+
+        var timestamp = equipment.UpdatedAt;
+        var fillPercentage = equipment.CapacityLiters > 0m
+            ? Math.Round(Math.Clamp((equipment.CurrentVolumeLiters / equipment.CapacityLiters) * 100m, 0m, 100m), 1)
+            : 0m;
+
+        var recipients = new HashSet<string>(preUpdateAuthorizedUserIds, StringComparer.Ordinal);
+        foreach (var uid in EquipmentAccessHelper.GetAuthorizedSetupUserIds(equipment))
+        {
+            recipients.Add(uid);
+        }
+
+        var update = new EquipmentTelemetryUpdateDto(
+            EquipmentId: equipment.Id,
+            EquipmentName: equipment.Name,
+            TemperatureC: equipment.CurrentTemperatureC,
+            Timestamp: timestamp,
+            Source: "BatchVesselUpdate",
+            BatchId: null,
+            SpecificGravity: equipment.CurrentSpecificGravity,
+            CurrentVolumeLiters: equipment.CurrentVolumeLiters,
+            FillPercentage: fillPercentage,
+            PressureBar: equipment.CurrentPressureBar,
+            BatteryPercent: equipment.CurrentBatteryPercent,
+            BatteryVoltage: equipment.CurrentBatteryVoltage,
+            TiltDegrees: null,
+            Rssi: null,
+            MetricsJson: equipment.LatestMetricsJson,
+            Connected: null
+        );
+
+        foreach (var uid in recipients)
+        {
+            _broadcastService.BroadcastEquipmentReading(uid, update);
+        }
+
+        if (previousType == EquipmentType.Keg)
+        {
+            var tapsToNotify = await _db.Equipment
+                .AsNoTracking()
+                .Include(e => e.BrewerySetup)
+                    .ThenInclude(s => s!.Members)
+                .Where(e => e.Type == EquipmentType.Tap &&
+                            (e.AssignedKegId == equipment.Id || affectedTapIds.Contains(e.Id)))
+                .ToListAsync();
+
+            foreach (var tap in tapsToNotify)
+            {
+                var tapUpdate = new EquipmentTelemetryUpdateDto(
+                    EquipmentId: tap.Id,
+                    EquipmentName: tap.Name,
+                    TemperatureC: equipment.CurrentTemperatureC,
+                    Timestamp: timestamp,
+                    Source: "BatchVesselUpdate",
+                    BatchId: tap.AssignedBatchId,
+                    SpecificGravity: null,
+                    CurrentVolumeLiters: 0m,
+                    FillPercentage: fillPercentage,
+                    PressureBar: null,
+                    BatteryPercent: null,
+                    BatteryVoltage: null,
+                    TiltDegrees: null,
+                    Rssi: null,
+                    MetricsJson: null,
+                    Connected: null
+                );
+
+                foreach (var uid in EquipmentAccessHelper.GetAuthorizedSetupUserIds(tap))
+                {
+                    _broadcastService.BroadcastEquipmentReading(uid, tapUpdate);
+                }
+            }
+        }
     }
 
     public async Task<EquipmentAccessResult> DeleteEquipmentAsync(Guid id, string userId, bool force = false)
@@ -1044,7 +1163,13 @@ public class EquipmentService : IEquipmentService
                 IsHlt = b.CurrentStage == BrewStage.Mash && b.HltId.HasValue && targetIds.Contains(b.HltId.Value),
                 IsMashTun = b.CurrentStage == BrewStage.Mash && b.MashTunId.HasValue && targetIds.Contains(b.MashTunId.Value),
                 IsPackaging = b.CurrentStage == BrewStage.Package && b.PackagingVesselId.HasValue && targetIds.Contains(b.PackagingVesselId.Value),
-                IsSensor = b.SensorAssignments.Any(sa => targetIds.Contains(sa.EquipmentId) && (sa.Stage == null || sa.Stage == b.CurrentStage)),
+                IsSensor = b.SensorAssignments.Any(sa =>
+                    targetIds.Contains(sa.EquipmentId) &&
+                    (sa.Stage == null ||
+                     sa.Stage == b.CurrentStage ||
+                     (b.CurrentStage == BrewStage.Condition &&
+                      sa.Stage == BrewStage.Ferment &&
+                      !b.SensorAssignments.Any(c => c.Stage == BrewStage.Condition)))),
                 IsAssigned = assignedBatchIds.Contains(b.Id)
             })
             .ToListAsync();

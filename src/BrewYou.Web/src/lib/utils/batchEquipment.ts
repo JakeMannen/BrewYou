@@ -71,6 +71,19 @@ export function resolveStageEquipment(
 		}
 	}
 
+	// 2b. Carry over Ferment-scoped sensor into Condition when no explicit Condition sensor exists
+	if (stage === 'Condition' && batch.sensorAssignments?.length) {
+		const fermentAssignment = batch.sensorAssignments.find((sa) => sa.stage === 'Ferment');
+		if (fermentAssignment) {
+			const eq = findEq(fermentAssignment.equipmentId);
+			return {
+				id: fermentAssignment.equipmentId,
+				name: eq?.name ?? fermentAssignment.equipmentName ?? '',
+				equipment: eq
+			};
+		}
+	}
+
 	// 3. Global sensor assignment beats fermenter during Ferment and Condition
 	if ((stage === 'Ferment' || stage === 'Condition') && batch.sensorAssignments?.length) {
 		const globalAssignment = batch.sensorAssignments.find((sa) => sa.stage === null);
@@ -203,8 +216,17 @@ export function getBatchActiveStageEquipmentIds(batch: BatchOccupancySummary): s
 	}
 
 	if (batch.sensorAssignments?.length) {
+		const hasExplicitConditionSensor =
+			batch.currentStage === 'Condition' &&
+			batch.sensorAssignments.some((sa) => sa.stage === 'Condition');
 		for (const sa of batch.sensorAssignments) {
-			if (sa.stage == null || sa.stage === batch.currentStage) {
+			if (
+				sa.stage == null ||
+				sa.stage === batch.currentStage ||
+				(batch.currentStage === 'Condition' &&
+					sa.stage === 'Ferment' &&
+					!hasExplicitConditionSensor)
+			) {
 				addUnique(sa.equipmentId);
 			}
 		}

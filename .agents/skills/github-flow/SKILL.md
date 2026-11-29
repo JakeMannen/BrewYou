@@ -24,6 +24,11 @@ graph LR
 
 ## Workflow Instructions
 
+> **Windows / Sandbox & Push Notes**:
+> - On Windows, `git` write/network operations (`fetch`, `checkout`, `add`, `commit`, `push`) require `BypassSandbox: true` because sandbox blocks `.git/index.lock` and remote HTTPS/SSH access.
+> - Always confirm with the user before executing `git push`.
+> - If the GitHub CLI (`gh`) is not installed, provide the direct PR creation URL (`https://github.com/<owner>/<repo>/pull/new/<branch>`), PR title, and completed PR template body so the user can open the PR in one click.
+
 ### Step 1: Ensure Clean State & Sync `main`
 Before branching, make sure the local `main` branch is clean and up to date with the remote:
 ```bash

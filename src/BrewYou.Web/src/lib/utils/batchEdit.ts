@@ -18,11 +18,20 @@ export function isPackagingVesselEquipment(
 }
 
 export function getPrimaryFermentationSensorAssignment(
-	batch: Pick<BatchDetailDto, 'sensorAssignments'>
+	batch: Pick<BatchDetailDto, 'sensorAssignments'> & { currentStage?: BrewStage }
 ): BatchSensorAssignmentDto | null {
 	const assignments = batch.sensorAssignments ?? [];
+	if (batch.currentStage === 'Condition') {
+		return (
+			assignments.find((sa) => sa.stage === 'Condition') ??
+			assignments.find((sa) => sa.stage === 'Ferment') ??
+			assignments.find((sa) => sa.stage === null) ??
+			null
+		);
+	}
 	return (
 		assignments.find((sa) => sa.stage === 'Ferment') ??
+		assignments.find((sa) => sa.stage === 'Condition') ??
 		assignments.find((sa) => sa.stage === null) ??
 		null
 	);
@@ -55,7 +64,7 @@ export function buildEquipmentIdUpdate(
 }
 
 export function buildFermentationSensorAssignmentsUpdate(
-	batch: Pick<BatchDetailDto, 'sensorAssignments'>,
+	batch: Pick<BatchDetailDto, 'sensorAssignments'> & { currentStage?: BrewStage },
 	draftFermentationSensorId: string
 ): BatchSensorAssignmentInput[] | undefined {
 	const initialAssignment = getPrimaryFermentationSensorAssignment(batch);

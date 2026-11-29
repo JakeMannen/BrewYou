@@ -11,7 +11,7 @@ Guidelines for writing clean, maintainable frontend and backend code in the Brew
   - **Indentation**: Follow configured `indent_style` and `indent_size` per file type.
   - **Line Endings**: Maintain `end_of_line` consistency as defined in `.editorconfig`.
   - **Whitespace**: Trailing whitespace must be trimmed (`trim_trailing_whitespace = true`).
-  - **Final Newline**: Adhere to `insert_final_newline` settings.
+  - **Final Newline**: Adhere to `insert_final_newline` settings (note: `.editorconfig` sets `insert_final_newline = false` for `*.cs` files).
   - **C# / .NET Conventions**: Adhere to all Roslyn analyzer rules, modifier ordering, naming conventions, and expression preferences defined in `.editorconfig`.
 - **Mandatory Verification Gates**:
   - **Backend / .NET**: Run formatting and linting verification (e.g. `dotnet format --verify-no-changes`).
@@ -39,6 +39,7 @@ Guidelines for writing clean, maintainable frontend and backend code in the Brew
   - Distinguish between local UI state (modal open/closed, form input) and server state (cached API responses).
   - Use dedicated data fetching/caching libraries (e.g., TanStack Query, SWR) instead of manual `useEffect` fetching.
   - Ensure immutability when updating state objects or arrays.
+  - **Svelte 5 & ESLint Hygiene**: Do not mutate native `Set`/`Map` instances inside `.svelte` or `.svelte.ts` modules (triggers `svelte/prefer-svelte-reactivity`; prefer immutable arrays or `SvelteSet`/`SvelteMap`). Avoid unused `$props()` declarations (`svelte/no-unused-props`) and ES module import reassignments in tests (`no-import-assign`).
 - **Accessibility & Responsive Layout**:
   - Use semantic HTML elements (`<main>`, `<nav>`, `<article>`, `<button>`).
   - Ensure WCAG 2.1 AA compliance (keyboard focusable controls, appropriate ARIA roles, label associations).
@@ -61,6 +62,8 @@ Guidelines for writing clean, maintainable frontend and backend code in the Brew
 - **Asynchronous & Error Handling**:
   - Always handle asynchronous rejections/exceptions; never leave unhandled promise rejections or unobserved tasks.
   - Use centralized error handling middleware to catch uncaught exceptions and format consistent responses.
+- **EF Core LINQ Expression Safety**:
+  - Never invoke `.Any(...)` or LINQ methods on a captured in-memory C# collection (e.g., `batch.SensorAssignments.Any(...)`) inside an EF Core `IQueryable` predicate (`Where`, `AnyAsync`, `Select`). Precompute primitive flags or ID sets outside the query so both EF Core InMemory tests and PostgreSQL translate cleanly.
 - **Cascading & Ancestral Relational Integrity**:
   - Every database-affecting feature, mutation, or bug fix must explicitly handle the cascading ripple effect on ancestral and dependent entities.
   - Lifecycle mutations (such as removing, renaming, moving, or reordering an equipment instance, vessel, tap, keg, recipe, or ingredient) must cleanly reconcile parent/ancestral objects (e.g., multi-vessel brewery systems, vessel role assignments, tap-keg linkages, and batch sensor assignments) without leaving orphaned records or triggering foreign key exceptions.

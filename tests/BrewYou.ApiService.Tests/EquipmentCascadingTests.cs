@@ -3,6 +3,7 @@ using BrewYou.ApiService.Data;
 using BrewYou.ApiService.Data.Entities;
 using BrewYou.ApiService.Endpoints;
 using BrewYou.ApiService.Services;
+using BrewYou.ApiService.Services.Telemetry;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
@@ -1025,6 +1026,89 @@ public class EquipmentCascadingTests : IClassFixture<WebApplicationFactory<Progr
         var tapAssignRes = await client.PutAsJsonAsync($"/api/v1/inventory/equipment/{tapB.Id}/tap-assignment",
             new AssignTapRequest(BatchId: batch.Id));
         tapAssignRes.StatusCode.Should().Be(HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task KegAssignedToCompletedBatch_ReportedAsActive_GuardsMoveRetypeDeleteWith409_AndForceDecouples()
+    {
+        var (client, _, _, setupAId) = await CreateAuthenticatedUserAsync("keg_completed_guard");
+        var setupBRes = await client.PostAsJsonAsync("/api/v1/brewery-setups", new CreateBrewerySetupRequest("Kegerator B", "Target", false));
+        setupBRes.StatusCode.Should().Be(HttpStatusCode.Created);
+        var setupB = (await setupBRes.Content.ReadFromJsonAsync<ApiResponse<BrewerySetupDto>>())!.Data!;
+
+        var keg = await CreateEquipmentAsync(client, setupAId, "Corny Serving", EquipmentType.Keg, EquipmentSubtype.Cornelius, 19m);
+        var recipe = await CreateSampleRecipeAsync(client, "Completed Keg Ale");
+        var batch = await CreateSampleBatchAsync(client, recipe.Id, status: BatchStatus.Completed, stage: BrewStage.Package);
+
+        var assignRes = await client.PutAsJsonAsync($"/api/v1/inventory/equipment/{keg.Id}/keg-assignment",
+            new AssignKegBatchRequest(BatchId: batch.Id, VolumeLiters: 18m));
+        assignRes.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        // 1. Active batches endpoint must report the Completed batch occupying the keg
+        var activeRes = await client.GetAsync($"/api/v1/inventory/equipment/{keg.Id}/active-batches");
+        activeRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var activeBatches = (await activeRes.Content.ReadFromJsonAsync<ApiResponse<List<EquipmentActiveBatchDto>>>())!.Data!;
+        activeBatches.Should().ContainSingle(b => b.Id == batch.Id && b.Role == "Keg");
+
+        // 2. Unforced move to Setup B -> 409 EQUIPMENT_IN_USE
+        var moveRes = await client.PutAsJsonAsync($"/api/v1/inventory/equipment/{keg.Id}", new UpdateEquipmentRequest(
+            Name: keg.Name, Type: EquipmentType.Keg, Capacity: 19m, Subtype: EquipmentSubtype.Cornelius, BrewerySetupId: setupB.Id));
+        moveRes.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await moveRes.Content.ReadFromJsonAsync<ApiResponse>())!.Error!.Code.Should().Be("EQUIPMENT_IN_USE");
+
+        // 3. Unforced retype -> 409 EQUIPMENT_IN_USE
+        var retypeRes = await client.PutAsJsonAsync($"/api/v1/inventory/equipment/{keg.Id}", new UpdateEquipmentRequest(
+            Name: keg.Name, Type: EquipmentType.Fermenter, Capacity: 19m, Subtype: EquipmentSubtype.ConicalFermenter));
+        retypeRes.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await retypeRes.Content.ReadFromJsonAsync<ApiResponse>())!.Error!.Code.Should().Be("EQUIPMENT_IN_USE");
+
+        // 4. Unforced delete -> 409 EQUIPMENT_IN_USE
+        var delRes = await client.DeleteAsync($"/api/v1/inventory/equipment/{keg.Id}");
+        delRes.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        (await delRes.Content.ReadFromJsonAsync<ApiResponse>())!.Error!.Code.Should().Be("EQUIPMENT_IN_USE");
+
+        // 5. Force move -> 200 OK, clears AssignedBatchId and resets volume to 0
+        var forceMoveRes = await client.PutAsJsonAsync($"/api/v1/inventory/equipment/{keg.Id}?force=true", new UpdateEquipmentRequest(
+            Name: keg.Name, Type: EquipmentType.Keg, Capacity: 19m, Subtype: EquipmentSubtype.Cornelius, BrewerySetupId: setupB.Id));
+        forceMoveRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        var updatedKeg = (await forceMoveRes.Content.ReadFromJsonAsync<ApiResponse<EquipmentDto>>())!.Data!;
+        updatedKeg.BrewerySetupId.Should().Be(setupB.Id);
+        updatedKeg.AssignedBatchId.Should().BeNull();
+        updatedKeg.CurrentVolumeLiters.Should().Be(0m);
+    }
+
+    [Fact]
+    public async Task UpdateEquipment_ForceDecouple_EmitsBatchVesselUpdateSseReset()
+    {
+        var (client, userId, _, setupAId) = await CreateAuthenticatedUserAsync("eq_force_sse");
+        var setupBRes = await client.PostAsJsonAsync("/api/v1/brewery-setups", new CreateBrewerySetupRequest("SSE Target Rig", "Target", false));
+        setupBRes.StatusCode.Should().Be(HttpStatusCode.Created);
+        var setupB = (await setupBRes.Content.ReadFromJsonAsync<ApiResponse<BrewerySetupDto>>())!.Data!;
+
+        var boiler = await CreateEquipmentAsync(client, setupAId, "SSE Kettle", EquipmentType.Boiler, EquipmentSubtype.AllInOne, 40m);
+        var recipe = await CreateSampleRecipeAsync(client, "SSE Force Ale");
+        _ = await CreateSampleBatchAsync(client, recipe.Id, boilerId: boiler.Id, status: BatchStatus.Brewing, stage: BrewStage.Mash);
+
+        var broadcast = _factory.Services.GetRequiredService<ITelemetryBroadcastService>();
+        using var sub = broadcast.SubscribeEquipment(userId);
+        sub.Should().NotBeNull();
+
+        var forceMoveRes = await client.PutAsJsonAsync($"/api/v1/inventory/equipment/{boiler.Id}?force=true", new UpdateEquipmentRequest(
+            Name: boiler.Name, Type: EquipmentType.Boiler, Capacity: 40m, Subtype: EquipmentSubtype.AllInOne, BrewerySetupId: setupB.Id));
+        forceMoveRes.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var received = new List<EquipmentTelemetryUpdateDto>();
+        while (sub!.Reader.TryRead(out var update))
+        {
+            received.Add(update);
+        }
+
+        received.Should().ContainSingle(u =>
+            u.EquipmentId == boiler.Id &&
+            u.Source == "BatchVesselUpdate" &&
+            u.CurrentVolumeLiters == 0m &&
+            u.FillPercentage == 0m &&
+            u.BatchId == null);
     }
 
     #endregion

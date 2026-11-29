@@ -490,6 +490,24 @@ describe('Dashboard Store (dashboard.svelte.ts)', () => {
 		expect(dashboard.batches[0].vesselTempC).toBe(20.4);
 		expect(dashboard.batches[0].currentGravity).toBe(1.022);
 
+		// Manual hydrometer reading without equipmentId updates currentGravity/ABV immediately without clobbering sensor vesselTempC
+		vi.mocked(api.batches.addReading).mockResolvedValueOnce({
+			id: 'r-manual',
+			batchId: 'b-sensor',
+			timestamp: '2026-11-28T12:05:00Z',
+			specificGravity: 1.018,
+			temperatureC: 19.0,
+			alcoholByVolume: 4.5,
+			createdAt: '2026-11-28T12:05:00Z'
+		} as unknown as BatchReadingDto);
+		await dashboard.logReading('b-sensor', {
+			specificGravity: 1.018,
+			temperatureC: 19.0
+		});
+		expect(dashboard.batches[0].currentGravity).toBe(1.018);
+		expect(dashboard.batches[0].alcoholByVolume).toBe(4.5);
+		expect(dashboard.batches[0].vesselTempC).toBe(20.4);
+
 		// Logging against the assigned sensor updates temp and gravity
 		await dashboard.logReading('b-sensor', {
 			equipmentId: 'ispindel-1',

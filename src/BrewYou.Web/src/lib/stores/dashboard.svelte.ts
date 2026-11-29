@@ -745,15 +745,17 @@ class DashboardStore {
 		const idx = this.batches.findIndex((b) => b.id === batchId);
 		if (idx >= 0) {
 			const targetBatch = this.batches[idx];
+			const hasExplicitEquipment = Boolean(req.equipmentId);
 			const allowTelemetry = shouldApplyTelemetryToBatch(targetBatch, req.equipmentId);
-			const nextGravity = allowTelemetry
+			const allowGravityUpdate = !hasExplicitEquipment || allowTelemetry;
+			const nextGravity = allowGravityUpdate
 				? (req.specificGravity ?? targetBatch.currentGravity)
 				: targetBatch.currentGravity;
-			let nextAbv = allowTelemetry
+			let nextAbv = allowGravityUpdate
 				? (reading.alcoholByVolume ?? targetBatch.alcoholByVolume)
 				: targetBatch.alcoholByVolume;
 			const og = targetBatch.measuredOg ?? targetBatch.targetOg;
-			if (allowTelemetry && nextAbv == null && nextGravity && og && og > nextGravity) {
+			if (allowGravityUpdate && nextAbv == null && nextGravity && og && og > nextGravity) {
 				nextAbv = Number(calculateActualAbv(og, nextGravity, settings.abvFormula).toFixed(2));
 			}
 			this.batches[idx] = {
