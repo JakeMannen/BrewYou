@@ -53,6 +53,9 @@ Evaluate the PR against the following dimensions:
    - Do all tests pass deterministically?
 6. **Git Hygiene**:
    - Are commits conventional and cleanly scoped (`feat(frontend): ...`, `fix(backend): ...`)?
+7. **Cross-Stage Lifecycle & Optimistic UI Parity**:
+   - Trace full stage transitions (`Mash -> Boil -> Ferment -> Condition -> Package -> Completed`) across backend resolvers (`BatchLifecycle`, `BatchTelemetryResolver`, `TelemetryService`, `EquipmentService`) and frontend helpers (`batchEquipment.ts`, `batchTelemetry.ts`, `batchEdit.ts`) to confirm sensor carryover, `Completed` keg/tap `AssignedBatchId` guards, and post-commit SSE resets stay aligned.
+   - Verify optimistic frontend store updates (such as manual readings submitted without an `equipmentId`) match backend persistence rules rather than over-filtering user inputs.
 
 ### 4. Provide Feedback or Approval
 - If issues are detected, post constructive, actionable comments pointing directly to file and line numbers.

@@ -80,3 +80,17 @@ Core design standards for fullstack development in the BrewYou project, curated 
 - **Preservation of Identity vs. Guarding Destructive Actions**:
   - Renaming and moving operations must preserve association semantics without severing ancestral linkages.
   - Deletions of entities in active operational use (e.g. active batches using an equipment instance or recipe) must be intercepted with domain guards (`409 Conflict`), offering either decoupled snapshotting (e.g. snapshotting `RecipeName` onto batches) or requiring explicit override flags.
+
+---
+
+## 8. Batch Liveness, Stage-Aware Occupancy & Cellar Telemetry Parity
+
+- **Explicit Liveness Over Date Heuristics**: Determine whether a batch occupies live equipment strictly via `!batch.IsHistorical && BatchLifecycle.IsLiveStatus(batch.Status)` (never by comparing `BrewDate` against today's date).
+- **Single Source of Truth**:
+  - **Backend**: Route all stage-aware vessel/sensor occupancy and conflict checks through `BatchLifecycle` (`OccupiesLiveEquipment`, `ActiveStageVesselIds`, `UsesEquipmentInActiveStage`, `UsesEquipmentOrSensorInActiveStage`, `UsesAnyEquipmentInActiveStage`, `ResolveActiveBatchIdForEquipmentAsync`) and all cellar metric/sensor precedence through `BatchTelemetryResolver`.
+  - **Frontend**: Mirror backend rules via shared helpers in `src/lib/utils/batchEquipment.ts`, `src/lib/utils/batchTelemetry.ts`, and `src/lib/utils/batchEdit.ts` rather than re-implementing stage checks inline in components.
+- **Stage & Serving Edge Cases**:
+  - `Ferment`-scoped telemetry sensors carry over into `Condition` when no explicit `Condition`-scoped sensor is assigned (and are superseded/freed when an explicit `Condition` sensor is assigned or cleared).
+  - Kegs and taps holding a non-`Archived` batch via `AssignedBatchId` (including `Completed` serving batches) remain actively occupied for conflict guards (`409 EQUIPMENT_IN_USE`) and `/active-batches`.
+- **Post-Commit Vessel SSE Synchronization**:
+  - Any service mutation that changes vessel volume, decouples an active batch (including forced equipment updates), or empties a non-IoT vessel must clear stale manual readings when emptied and broadcast `EquipmentTelemetryUpdateDto` (`Source: "BatchVesselUpdate"`) **after** `SaveChangesAsync()` succeeds (including connected/decoupled taps for kegs).

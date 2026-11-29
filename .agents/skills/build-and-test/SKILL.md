@@ -14,6 +14,7 @@ Use this skill when compiling the project, executing test suites across frontend
 1. **Pre-Flight & .editorconfig Validation**:
    - Check required runtimes (.NET SDK, Node.js, etc.).
    - Verify compliance with [.editorconfig](../../../.editorconfig) rules.
+   - Note that `.editorconfig` requires `insert_final_newline = false` for `*.cs` files — avoid trailing newlines when creating/editing C# files.
    - On Windows in sandboxed environments, `dotnet format` requires `BypassSandbox: true` because Roslyn's `BuildHost` uses `NamedPipeClientStream` IPC (`dotnet format src/BrewYou.ApiService/BrewYou.ApiService.csproj --verify-no-changes --no-restore` and `dotnet format tests/BrewYou.ApiService.Tests/BrewYou.ApiService.Tests.csproj --verify-no-changes --no-restore`).
 
 2. **Frontend Verification**:
@@ -31,4 +32,6 @@ Use this skill when compiling the project, executing test suites across frontend
 
 4. **Integration & Smoke Verification**:
    - If contract tests or E2E smoke tests exist, execute them against the built packages.
+   - Validate container parity with `docker compose config --quiet` (on Windows, requires `BypassSandbox: true` to access the Docker Desktop named pipe).
+   - **Windows PowerShell 5.1 Tips**: Chain commands with `;` and `$LASTEXITCODE` checks instead of `&&`, and pass `-LiteralPath` to PowerShell file cmdlets when paths include SvelteKit dynamic route brackets (e.g., `src/BrewYou.Web/src/routes/batches/[id]/+page.svelte`).
    - Report a consolidated status matrix of all passing/failing suites.
