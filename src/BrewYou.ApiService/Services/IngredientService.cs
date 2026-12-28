@@ -378,19 +378,23 @@ public class IngredientService(BrewYouDbContext db) : IIngredientService
 
         if (affectedRecipeIds.Count > 0)
         {
-            var affectedRecipes = await db.Recipes
+            List<Recipe> affectedRecipes = await db.Recipes
+                .Include(r => r.User)
+                .Include(r => r.MashSteps)
                 .Include(r => r.Ingredients)
                     .ThenInclude(ri => ri.Ingredient)
                 .Where(r => affectedRecipeIds.Contains(r.Id))
                 .ToListAsync();
 
-            foreach (var recipe in affectedRecipes)
+            foreach (Recipe recipe in affectedRecipes)
             {
-                var calc = BrewingCalculator.Calculate(
+                BrewingCalculationOptions calcOptions = BuildRecipeCalculationOptions(recipe);
+                BrewingCalculationResult calc = BrewingCalculator.Calculate(
                     recipe.BatchSizeLiters,
                     recipe.EfficiencyPercent,
                     recipe.BoilTimeMinutes,
-                    recipe.Ingredients
+                    recipe.Ingredients,
+                    calcOptions
                 );
 
                 recipe.OriginalGravity = calc.OriginalGravity;
@@ -413,6 +417,18 @@ public class IngredientService(BrewYouDbContext db) : IIngredientService
         var dto = MapToIngredientDto(ingredient, stockAmount, stockUnit);
 
         return (IngredientOperationResult.Success, dto, null);
+    }
+
+    private static BrewingCalculationOptions BuildRecipeCalculationOptions(Recipe recipe)
+    {
+        return new BrewingCalculationOptions(
+            BitternessFormula: recipe.User?.PreferredBitternessFormula ?? "Tinseth",
+            ColorFormula: recipe.User?.PreferredColorFormula ?? "Morey",
+            AbvFormula: recipe.User?.PreferredAbvFormula ?? "Linear",
+            MashSteps: recipe.MashSteps.Count > 0
+                ? recipe.MashSteps.Select(s => new MashStepTempInput(s.TemperatureC, s.DurationMinutes, s.StepOrder)).ToList()
+                : null
+        );
     }
 
     private static IngredientDto MapToIngredientDto(Ingredient ingredient, decimal stockAmount, string stockUnit) =>
@@ -490,24 +506,28 @@ public class IngredientService(BrewYouDbContext db) : IIngredientService
         // 3. For each affected recipe, recalculate metrics using remaining ingredients
         if (affectedRecipeIds.Count > 0)
         {
-            var affectedRecipes = await db.Recipes
+            List<Recipe> affectedRecipes = await db.Recipes
+                .Include(r => r.User)
+                .Include(r => r.MashSteps)
                 .Include(r => r.Ingredients)
                     .ThenInclude(ri => ri.Ingredient)
                 .Where(r => affectedRecipeIds.Contains(r.Id))
                 .ToListAsync();
 
-            foreach (var recipe in affectedRecipes)
+            foreach (Recipe recipe in affectedRecipes)
             {
                 // Remaining ingredients excluding the one being deleted
-                var remainingIngredients = recipe.Ingredients
+                List<RecipeIngredient> remainingIngredients = recipe.Ingredients
                     .Where(ri => ri.IngredientId != id)
                     .ToList();
 
-                var calc = BrewingCalculator.Calculate(
+                BrewingCalculationOptions calcOptions = BuildRecipeCalculationOptions(recipe);
+                BrewingCalculationResult calc = BrewingCalculator.Calculate(
                     recipe.BatchSizeLiters,
                     recipe.EfficiencyPercent,
                     recipe.BoilTimeMinutes,
-                    remainingIngredients
+                    remainingIngredients,
+                    calcOptions
                 );
 
                 recipe.OriginalGravity = calc.OriginalGravity;

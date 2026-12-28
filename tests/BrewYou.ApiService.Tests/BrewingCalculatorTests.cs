@@ -552,55 +552,89 @@ public class BrewingCalculatorTests
     }
 
     [Fact]
-    public void Calculate_WithMashSteps_AdjustsAttenuationForMaltoseAndAlphaRests()
+    public void Calculate_WithMashSteps_AdjustsAttenuationAcrossAsymmetricCurveAndMultiStepDurations()
     {
-        // WLP860 Munich Helles Yeast at its 70% datasheet midpoint in a 20L Munich Helles grist
-        var hellesIngredients = new List<RecipeIngredient>
-        {
+        // Augustiner Helles v3 grist (4.0 kg Pilsen @ 1.037 + 0.30 kg Munich I @ 1.035) with M76 Bavarian Lager (75% base)
+        List<RecipeIngredient> hellesIngredients =
+        [
             new()
             {
-                Amount = 4.40m,
+                Amount = 4.00m,
                 Unit = "kg",
                 Usage = IngredientUsage.Mash,
                 Ingredient = new Ingredient
                 {
-                    Name = "Barke Pilsner Malt",
+                    Name = "BestMalz Pilsen Malt",
                     Type = IngredientType.Fermentable,
                     PotentialGravity = 1.037m,
-                    ColorSrm = 1.8m
+                    ColorSrm = 1.7m
                 }
             },
             new()
             {
-                Amount = 0.20m,
+                Amount = 0.30m,
                 Unit = "kg",
                 Usage = IngredientUsage.Mash,
                 Ingredient = new Ingredient
                 {
-                    Name = "Munich Malt (Light)",
+                    Name = "Munich Malt I (Light)",
                     Type = IngredientType.Fermentable,
                     PotentialGravity = 1.035m,
-                    ColorSrm = 9.0m
+                    ColorSrm = 6.0m
                 }
             },
             new()
             {
-                Amount = 70.0m,
-                Unit = "ml",
+                Amount = 20.0m,
+                Unit = "g",
                 Usage = IngredientUsage.Primary,
                 Ingredient = new Ingredient
                 {
-                    Name = "Munich Helles Yeast WLP860",
+                    Name = "Bavarian Lager Yeast M76",
                     Type = IngredientType.Yeast,
-                    AttenuationPercent = 70.0m
+                    AttenuationPercent = 75.0m
                 }
             }
-        };
+        ];
 
-        var standard67C = BrewingCalculator.Calculate(
+        BrewingCalculationResult reference655C = BrewingCalculator.Calculate(
             20.0m,
             72.0m,
-            75,
+            80,
+            hellesIngredients,
+            new BrewingCalculationOptions(MashSteps:
+            [
+                new MashStepTempInput(65.5m, 60, 1)
+            ]));
+
+        BrewingCalculationResult hochkurzLongBeta = BrewingCalculator.Calculate(
+            20.0m,
+            72.0m,
+            80,
+            hellesIngredients,
+            new BrewingCalculationOptions(MashSteps:
+            [
+                new MashStepTempInput(62.5m, 60, 1),
+                new MashStepTempInput(72.0m, 20, 2),
+                new MashStepTempInput(78.0m, 10, 3)
+            ]));
+
+        BrewingCalculationResult hochkurzShortBeta = BrewingCalculator.Calculate(
+            20.0m,
+            72.0m,
+            80,
+            hellesIngredients,
+            new BrewingCalculationOptions(MashSteps:
+            [
+                new MashStepTempInput(62.5m, 15, 1),
+                new MashStepTempInput(72.0m, 45, 2),
+                new MashStepTempInput(78.0m, 10, 3)
+            ]));
+
+        BrewingCalculationResult mediumFull67C = BrewingCalculator.Calculate(
+            20.0m,
+            72.0m,
+            80,
             hellesIngredients,
             new BrewingCalculationOptions(MashSteps:
             [
@@ -608,33 +642,42 @@ public class BrewingCalculatorTests
                 new MashStepTempInput(76.0m, 10, 2)
             ]));
 
-        var hochkurz645C = BrewingCalculator.Calculate(
+        BrewingCalculationResult dextrinous70C = BrewingCalculator.Calculate(
             20.0m,
             72.0m,
-            75,
-            hellesIngredients,
-            new BrewingCalculationOptions(MashSteps:
-            [
-                new MashStepTempInput(64.5m, 45, 1),
-                new MashStepTempInput(71.0m, 25, 2),
-                new MashStepTempInput(76.0m, 10, 3)
-            ]));
-
-        var dextrinous70C = BrewingCalculator.Calculate(
-            20.0m,
-            72.0m,
-            75,
+            80,
             hellesIngredients,
             new BrewingCalculationOptions(MashSteps:
             [
                 new MashStepTempInput(70.0m, 60, 1)
             ]));
 
-        // 64.5°C maltose rest adds +6.25% attenuation (70% -> 76.25%), yielding FG 1.012 and ~5.09% ABV
-        hochkurz645C.FinalGravity.Should().Be(1.012m);
-        hochkurz645C.AlcoholByVolume.Should().BeInRange(5.05m, 5.20m);
-        hochkurz645C.FinalGravity.Should().BeLessThan(standard67C.FinalGravity);
-        dextrinous70C.FinalGravity.Should().BeGreaterThan(standard67C.FinalGravity);
+        // 1. 65.5°C benchmark leaves base attenuation unchanged (75.0% -> FG 1.012)
+        BrewingCalculator.CalculateMashAdjustedAttenuationPercent(75.0, [new MashStepTempInput(65.5m, 60, 1)])
+            .Should().BeApproximately(75.0, 0.001);
+        reference655C.OriginalGravity.Should().Be(1.048m);
+        reference655C.FinalGravity.Should().Be(1.012m);
+
+        // 2. 60m @ 62.5°C + 20m @ 72°C Hochkurz adds ~+3.09% (75% -> ~78.09%), yielding realistic FG 1.010 (not 1.008)
+        double longBetaAtten = BrewingCalculator.CalculateMashAdjustedAttenuationPercent(
+            75.0,
+            [new MashStepTempInput(62.5m, 60, 1), new MashStepTempInput(72.0m, 20, 2), new MashStepTempInput(78.0m, 10, 3)]);
+        longBetaAtten.Should().BeApproximately(78.09, 0.05);
+        hochkurzLongBeta.FinalGravity.Should().Be(1.010m);
+        hochkurzLongBeta.AlcoholByVolume.Should().BeInRange(4.85m, 4.95m);
+
+        // 3. Duration weighting: short 15m beta rest followed by 45m @ 72°C produces a fuller, less fermentable wort
+        hochkurzShortBeta.FinalGravity.Should().BeGreaterThan(reference655C.FinalGravity);
+        hochkurzLongBeta.FinalGravity.Should().BeLessThan(reference655C.FinalGravity);
+        mediumFull67C.FinalGravity.Should().BeGreaterThan(reference655C.FinalGravity);
+        dextrinous70C.FinalGravity.Should().BeGreaterThan(mediumFull67C.FinalGravity);
+        dextrinous70C.FinalGravity.Should().Be(1.016m);
+
+        // 4. Non-diastatic yeasts (< 86% base) respect the 86% all-malt beta-limit dextrin ceiling, while STA1+ yeasts (>= 86%) are uncapped
+        BrewingCalculator.CalculateMashAdjustedAttenuationPercent(84.0, [new MashStepTempInput(63.0m, 60, 1)])
+            .Should().Be(86.0);
+        BrewingCalculator.CalculateMashAdjustedAttenuationPercent(90.0, [new MashStepTempInput(63.0m, 60, 1)])
+            .Should().BeApproximately(93.5, 0.001);
     }
 
     [Fact]

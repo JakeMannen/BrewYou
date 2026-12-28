@@ -800,4 +800,74 @@ public class IngredientEndpointTests : IClassFixture<WebApplicationFactory<Progr
         var badRes = await client.PostAsJsonAsync("/api/v1/ingredients", invalidReq);
         badRes.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
+
+    [Fact]
+    public async Task UpdateIngredient_WhenUsedByRecipeWithMashSteps_PreservesMashAdjustedFinalGravity()
+    {
+        string email = $"mash_cascade_{Guid.NewGuid():N}@example.com";
+        HttpResponseMessage reg = await _client.PostAsJsonAsync("/api/v1/auth/register", new RegisterRequest(email, "Pass123!", "MashCascadeBrewer"));
+        ApiResponse<AuthResponse>? auth = await reg.Content.ReadFromJsonAsync<ApiResponse<AuthResponse>>();
+
+        using HttpClient client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auth!.Data!.AccessToken);
+
+        CreateIngredientRequest hopReq = new(
+            Name: $"Custom Hallertau {Guid.NewGuid():N}"[..24],
+            Type: IngredientType.Hop,
+            PotentialGravity: null,
+            ColorSrm: null,
+            AlphaAcidPercent: 4.0m,
+            AttenuationPercent: null,
+            Description: "Aroma hop"
+        );
+        HttpResponseMessage hopRes = await client.PostAsJsonAsync("/api/v1/ingredients", hopReq);
+        hopRes.StatusCode.Should().Be(HttpStatusCode.Created);
+        IngredientDto customHop = (await hopRes.Content.ReadFromJsonAsync<ApiResponse<IngredientDto>>())!.Data!;
+
+        ApiResponse<List<IngredientDto>>? catalogRes = await client.GetFromJsonAsync<ApiResponse<List<IngredientDto>>>("/api/v1/ingredients?limit=100");
+        IngredientDto baseGrain = catalogRes!.Data!.First(i => (i.Type == IngredientType.Fermentable) && (i.Name == "Pilsner Malt"));
+        IngredientDto yeast = catalogRes.Data!.First(i => i.Type == IngredientType.Yeast);
+
+        CreateRecipeRequest recipeReq = new(
+            Name: $"Dextrinous Mash Recipe {Guid.NewGuid():N}"[..28],
+            Description: "Dextrinous 70C mash",
+            BeerStyle: "Munich Helles",
+            BatchSizeLiters: 20m,
+            BoilTimeMinutes: 60,
+            EfficiencyPercent: 72m,
+            IsPublic: false,
+            Ingredients:
+            [
+                new RecipeIngredientInputDto(baseGrain.Id, 4.3m, "kg", 60, IngredientUsage.Mash, "Base"),
+                new RecipeIngredientInputDto(customHop.Id, 30.0m, "g", 60, IngredientUsage.Boil, "Bittering"),
+                new RecipeIngredientInputDto(yeast.Id, 11.5m, "g", 0, IngredientUsage.Primary, "Pitch")
+            ],
+            MashSteps:
+            [
+                new RecipeMashStepInputDto(1, "Alpha Rest", MashStepType.Infusion, 70.0m, 60, null, 15.0m, "High FG rest")
+            ]
+        );
+        HttpResponseMessage createRecipeRes = await client.PostAsJsonAsync("/api/v1/recipes", recipeReq);
+        createRecipeRes.StatusCode.Should().Be(HttpStatusCode.Created);
+        RecipeDetailDto initialRecipe = (await createRecipeRes.Content.ReadFromJsonAsync<ApiResponse<RecipeDetailDto>>())!.Data!;
+
+        UpdateIngredientRequest updateHopReq = new(
+            Name: customHop.Name,
+            Type: IngredientType.Hop,
+            PotentialGravity: null,
+            ColorSrm: null,
+            AlphaAcidPercent: 5.5m,
+            AttenuationPercent: null,
+            Description: "Updated crop alpha"
+        );
+        HttpResponseMessage updateHopRes = await client.PutAsJsonAsync($"/api/v1/ingredients/{customHop.Id}", updateHopReq);
+        updateHopRes.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        HttpResponseMessage fetchRecipeRes = await client.GetAsync($"/api/v1/recipes/{initialRecipe.Id}");
+        RecipeDetailDto recalculated = (await fetchRecipeRes.Content.ReadFromJsonAsync<ApiResponse<RecipeDetailDto>>())!.Data!;
+
+        recalculated.BitternessIbu.Should().BeGreaterThan(initialRecipe.BitternessIbu);
+        recalculated.FinalGravity.Should().Be(initialRecipe.FinalGravity);
+        recalculated.AlcoholByVolume.Should().Be(initialRecipe.AlcoholByVolume);
+    }
 }

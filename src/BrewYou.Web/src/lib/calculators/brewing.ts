@@ -13,9 +13,14 @@ const LB_TO_KG = 0.45359237;
 const OZ_TO_KG = 0.028349523125;
 const OZ_TO_GRAMS = 28.349523125;
 const LB_TO_GRAMS = 453.59237;
-const REFERENCE_MASH_TEMP_C = 67.0;
-const MASH_TEMP_SLOPE_PER_DEGREE_C = 2.5;
-const MAX_MASH_ATTENUATION_DELTA = 8.0;
+const REFERENCE_MASH_TEMP_C = 65.5;
+const PEAK_FERMENTABILITY_MASH_TEMP_C = 63.0;
+const MAX_POSITIVE_MASH_ATTENUATION_DELTA = 3.5;
+const MAX_NEGATIVE_MASH_ATTENUATION_DELTA = 12.0;
+const LOW_TEMP_GELATINIZATION_SLOPE = 0.4;
+const BETA_ZONE_SLOPE_PER_DEGREE_C = 1.4;
+const SACCHARIFICATION_TIME_CONSTANT_MINUTES = 15.0;
+const ALL_MALT_LIMIT_ATTENUATION_PERCENT = 86.0;
 
 const SOLUBLE_SUGAR_KEYWORDS = [
 	'dme',
@@ -178,11 +183,29 @@ export function isUnfermentableSugar(name: string | null | undefined): boolean {
 	return UNFERMENTABLE_SUGAR_KEYWORDS.some((kw) => lower.includes(kw));
 }
 
+function calculateMashStepAttenuationDelta(tempC: number): number {
+	if (tempC <= PEAK_FERMENTABILITY_MASH_TEMP_C) {
+		return (
+			MAX_POSITIVE_MASH_ATTENUATION_DELTA -
+			LOW_TEMP_GELATINIZATION_SLOPE * (PEAK_FERMENTABILITY_MASH_TEMP_C - tempC)
+		);
+	}
+	if (tempC <= REFERENCE_MASH_TEMP_C) {
+		return (REFERENCE_MASH_TEMP_C - tempC) * BETA_ZONE_SLOPE_PER_DEGREE_C;
+	}
+	const aboveRef = tempC - REFERENCE_MASH_TEMP_C;
+	return Math.max(
+		-MAX_NEGATIVE_MASH_ATTENUATION_DELTA,
+		-(1.0 * aboveRef + 0.25 * aboveRef * aboveRef)
+	);
+}
+
 /**
- * Adjusts the yeast's laboratory base attenuation (rated in a standard 67.0 °C / 152.6 °F congress/single-infusion wort)
- * for the recipe's active enzymatic saccharification rest temperature (60.0 °C – 72.5 °C).
- * Beta-amylase rests below 67.0 °C (such as a 64.5 °C Hochkurz maltose rest) increase fermentability by +2.5% per °C,
- * while alpha-amylase rests above 67.0 °C increase unfermentable limit dextrins by -2.5% per °C (clamped to ±8.0%).
+ * Adjusts the yeast's laboratory base attenuation (benchmarked in a standard 65.5 °C / 150 °F single-infusion wort)
+ * across the recipe's sequential enzymatic saccharification rests (60.0 °C – 72.5 °C).
+ * Models the asymmetric mash fermentability curve: a beta-limit dextrin plateau below 65.5 °C peaking around 63.0 °C (+3.5%),
+ * accelerating thermal beta-amylase denaturation above 65.5 °C (down to -12.0% at 71–72 °C), sequential starch-conversion
+ * duration weighting (tau = 15 min) for multi-step Hochkurz schedules, and an 86% all-malt ceiling for non-diastatic yeasts.
  */
 export function calculateMashAdjustedAttenuationPercent(
 	baseAttenuationPercent: number,
@@ -202,24 +225,32 @@ export function calculateMashAdjustedAttenuationPercent(
 		return clampAttenuation(baseAttenuationPercent);
 	}
 
-	const primaryRest = sacchSteps.find((s) => s.durationMinutes >= 15);
-	let primaryTempC: number;
-	if (primaryRest) {
-		primaryTempC = primaryRest.temperatureC;
-	} else {
-		const totalDuration = sacchSteps.reduce((acc, s) => acc + s.durationMinutes, 0);
-		primaryTempC =
-			totalDuration > 0
-				? sacchSteps.reduce((acc, s) => acc + s.temperatureC * s.durationMinutes, 0) / totalDuration
-				: sacchSteps[0].temperatureC;
+	let remainingStarch = 1.0;
+	let weightedDelta = 0.0;
+	let totalConverted = 0.0;
+
+	for (const step of sacchSteps) {
+		const converted =
+			remainingStarch *
+			(1.0 - Math.exp(-step.durationMinutes / SACCHARIFICATION_TIME_CONSTANT_MINUTES));
+		weightedDelta += converted * calculateMashStepAttenuationDelta(step.temperatureC);
+		totalConverted += converted;
+		remainingStarch -= converted;
 	}
 
-	const rawDelta = (REFERENCE_MASH_TEMP_C - primaryTempC) * MASH_TEMP_SLOPE_PER_DEGREE_C;
+	if (totalConverted <= 0) {
+		return clampAttenuation(baseAttenuationPercent);
+	}
+
 	const delta = Math.min(
-		MAX_MASH_ATTENUATION_DELTA,
-		Math.max(-MAX_MASH_ATTENUATION_DELTA, rawDelta)
+		MAX_POSITIVE_MASH_ATTENUATION_DELTA,
+		Math.max(-MAX_NEGATIVE_MASH_ATTENUATION_DELTA, weightedDelta / totalConverted)
 	);
-	return clampAttenuation(baseAttenuationPercent + delta);
+	let effective = baseAttenuationPercent + delta;
+	if (baseAttenuationPercent < ALL_MALT_LIMIT_ATTENUATION_PERCENT && delta > 0) {
+		effective = Math.min(ALL_MALT_LIMIT_ATTENUATION_PERCENT, effective);
+	}
+	return clampAttenuation(effective);
 }
 
 export function getHopFormMultiplier(form?: string | null): number {

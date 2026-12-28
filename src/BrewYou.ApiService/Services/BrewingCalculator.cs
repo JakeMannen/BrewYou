@@ -31,9 +31,14 @@ public static class BrewingCalculator
     private const double OzToKg = 0.028349523125;
     private const double OzToGrams = 28.349523125;
     private const double LbToGrams = 453.59237;
-    private const double ReferenceMashTempC = 67.0;
-    private const double MashTempSlopePerDegreeC = 2.5;
-    private const double MaxMashAttenuationDelta = 8.0;
+    private const double ReferenceMashTempC = 65.5;
+    private const double PeakFermentabilityMashTempC = 63.0;
+    private const double MaxPositiveMashAttenuationDelta = 3.5;
+    private const double MaxNegativeMashAttenuationDelta = 12.0;
+    private const double LowTempGelatinizationSlope = 0.4;
+    private const double BetaZoneSlopePerDegreeC = 1.4;
+    private const double SaccharificationTimeConstantMinutes = 15.0;
+    private const double AllMaltLimitAttenuationPercent = 86.0;
 
     private static readonly string[] SolubleSugarKeywords =
     [
@@ -335,10 +340,11 @@ public static class BrewingCalculator
     }
 
     /// <summary>
-    /// Adjusts the yeast's laboratory base attenuation (rated in a standard 67.0 °C / 152.6 °F congress/single-infusion wort)
-    /// for the recipe's active enzymatic saccharification rest temperature (60.0 °C – 72.5 °C).
-    /// Beta-amylase rests below 67.0 °C (such as a 64.5 °C Hochkurz maltose rest) increase fermentability by +2.5% per °C,
-    /// while alpha-amylase rests above 67.0 °C increase unfermentable limit dextrins by -2.5% per °C (clamped to ±8.0%).
+    /// Adjusts the yeast's laboratory base attenuation (benchmarked in a standard 65.5 °C / 150 °F single-infusion wort)
+    /// across the recipe's sequential enzymatic saccharification rests (60.0 °C – 72.5 °C).
+    /// Models the asymmetric mash fermentability curve: a beta-limit dextrin plateau below 65.5 °C peaking around 63.0 °C (+3.5%),
+    /// accelerating thermal beta-amylase denaturation above 65.5 °C (down to -12.0% at 71–72 °C), sequential starch-conversion
+    /// duration weighting (tau = 15 min) for multi-step Hochkurz schedules, and an 86% all-malt ceiling for non-diastatic yeasts.
     /// </summary>
     public static double CalculateMashAdjustedAttenuationPercent(
         double baseAttenuationPercent,
@@ -349,8 +355,8 @@ public static class BrewingCalculator
             return Math.Clamp(baseAttenuationPercent, 30.0, 98.0);
         }
 
-        var sacchSteps = mashSteps
-            .Where(s => s.DurationMinutes > 0 && s.TemperatureC >= 60.0m && s.TemperatureC <= 72.5m)
+        List<MashStepTempInput> sacchSteps = mashSteps
+            .Where(s => (s.DurationMinutes > 0) && (s.TemperatureC >= 60.0m) && (s.TemperatureC <= 72.5m))
             .OrderBy(s => s.StepOrder)
             .ToList();
 
@@ -359,23 +365,51 @@ public static class BrewingCalculator
             return Math.Clamp(baseAttenuationPercent, 30.0, 98.0);
         }
 
-        var primaryRest = sacchSteps.FirstOrDefault(s => s.DurationMinutes >= 15);
-        double primaryTempC;
+        double remainingStarch = 1.0;
+        double weightedDelta = 0.0;
+        double totalConverted = 0.0;
 
-        if (primaryRest != null)
+        foreach (MashStepTempInput step in sacchSteps)
         {
-            primaryTempC = (double)primaryRest.TemperatureC;
-        }
-        else
-        {
-            var totalDuration = sacchSteps.Sum(s => s.DurationMinutes);
-            primaryTempC = totalDuration > 0
-                ? sacchSteps.Sum(s => (double)s.TemperatureC * s.DurationMinutes) / totalDuration
-                : (double)sacchSteps[0].TemperatureC;
+            double converted = remainingStarch * (1.0 - Math.Exp(-step.DurationMinutes / SaccharificationTimeConstantMinutes));
+            weightedDelta += converted * CalculateMashStepAttenuationDelta((double)step.TemperatureC);
+            totalConverted += converted;
+            remainingStarch -= converted;
         }
 
-        var delta = Math.Clamp((ReferenceMashTempC - primaryTempC) * MashTempSlopePerDegreeC, -MaxMashAttenuationDelta, MaxMashAttenuationDelta);
-        return Math.Clamp(baseAttenuationPercent + delta, 30.0, 98.0);
+        if (totalConverted <= 0.0)
+        {
+            return Math.Clamp(baseAttenuationPercent, 30.0, 98.0);
+        }
+
+        double delta = Math.Clamp(
+            weightedDelta / totalConverted,
+            -MaxNegativeMashAttenuationDelta,
+            MaxPositiveMashAttenuationDelta);
+
+        double effective = baseAttenuationPercent + delta;
+        if ((baseAttenuationPercent < AllMaltLimitAttenuationPercent) && (delta > 0.0))
+        {
+            effective = Math.Min(AllMaltLimitAttenuationPercent, effective);
+        }
+
+        return Math.Clamp(effective, 30.0, 98.0);
+    }
+
+    private static double CalculateMashStepAttenuationDelta(double tempC)
+    {
+        if (tempC <= PeakFermentabilityMashTempC)
+        {
+            return MaxPositiveMashAttenuationDelta - (LowTempGelatinizationSlope * (PeakFermentabilityMashTempC - tempC));
+        }
+
+        if (tempC <= ReferenceMashTempC)
+        {
+            return (ReferenceMashTempC - tempC) * BetaZoneSlopePerDegreeC;
+        }
+
+        double aboveRef = tempC - ReferenceMashTempC;
+        return Math.Max(-MaxNegativeMashAttenuationDelta, -((1.0 * aboveRef) + (0.25 * aboveRef * aboveRef)));
     }
 
     private static double CalculateAbvWithFormula(double og, double fg, string formula)

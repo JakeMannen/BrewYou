@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
 	calculateBrewMetrics,
+	calculateMashAdjustedAttenuationPercent,
 	calculateBuGuRatio,
 	calculateApparentAttenuation,
 	calculateRealAttenuation,
@@ -544,69 +545,111 @@ describe('calculateBrewMetrics', () => {
 			expect(calculateRealAttenuation(1.05, 0)).toBe(0);
 		});
 
-		it('adjusts yeast attenuation for mash saccharification temperature (e.g. 64.5C Hochkurz maltose rest with 70% WLP860)', () => {
+		it('adjusts yeast attenuation across asymmetric mash curve, multi-step durations, and 86% all-malt ceiling', () => {
 			const hellesItems: CalculatorItem[] = [
 				{
 					ingredient: {
 						id: 'g1',
-						name: 'Barke Pilsner Malt',
+						name: 'BestMalz Pilsen Malt',
 						type: 'Fermentable',
 						potentialGravity: 1.037,
-						colorSrm: 1.8,
+						colorSrm: 1.7,
 						isCatalogItem: false
 					},
-					amount: 4.4,
+					amount: 4.0,
 					unit: 'kg',
 					usage: 'Mash'
 				},
 				{
 					ingredient: {
 						id: 'g2',
-						name: 'Munich Malt (Light)',
+						name: 'Munich Malt I (Light)',
 						type: 'Fermentable',
 						potentialGravity: 1.035,
-						colorSrm: 9.0,
+						colorSrm: 6.0,
 						isCatalogItem: true
 					},
-					amount: 0.2,
+					amount: 0.3,
 					unit: 'kg',
 					usage: 'Mash'
 				},
 				{
 					ingredient: {
 						id: 'y1',
-						name: 'Munich Helles Yeast WLP860',
+						name: 'Bavarian Lager Yeast M76',
 						type: 'Yeast',
-						attenuationPercent: 70.0,
+						attenuationPercent: 75.0,
 						isCatalogItem: false
 					},
-					amount: 70,
-					unit: 'ml',
+					amount: 20,
+					unit: 'g',
 					usage: 'Primary'
 				}
 			];
 
-			const standard67C = calculateBrewMetrics(20, 72, 75, hellesItems, {
+			const reference655C = calculateBrewMetrics(20, 72, 80, hellesItems, {
+				mashSteps: [{ temperatureC: 65.5, durationMinutes: 60, stepOrder: 1 }]
+			});
+			const hochkurzLongBeta = calculateBrewMetrics(20, 72, 80, hellesItems, {
+				mashSteps: [
+					{ temperatureC: 62.5, durationMinutes: 60, stepOrder: 1 },
+					{ temperatureC: 72.0, durationMinutes: 20, stepOrder: 2 },
+					{ temperatureC: 78.0, durationMinutes: 10, stepOrder: 3 }
+				]
+			});
+			const hochkurzShortBeta = calculateBrewMetrics(20, 72, 80, hellesItems, {
+				mashSteps: [
+					{ temperatureC: 62.5, durationMinutes: 15, stepOrder: 1 },
+					{ temperatureC: 72.0, durationMinutes: 45, stepOrder: 2 },
+					{ temperatureC: 78.0, durationMinutes: 10, stepOrder: 3 }
+				]
+			});
+			const mediumFull67C = calculateBrewMetrics(20, 72, 80, hellesItems, {
 				mashSteps: [
 					{ temperatureC: 67.0, durationMinutes: 60, stepOrder: 1 },
 					{ temperatureC: 76.0, durationMinutes: 10, stepOrder: 2 }
 				]
 			});
-			const hochkurz645C = calculateBrewMetrics(20, 72, 75, hellesItems, {
-				mashSteps: [
-					{ temperatureC: 64.5, durationMinutes: 45, stepOrder: 1 },
-					{ temperatureC: 71.0, durationMinutes: 25, stepOrder: 2 },
-					{ temperatureC: 76.0, durationMinutes: 10, stepOrder: 3 }
-				]
-			});
-			const dextrinous70C = calculateBrewMetrics(20, 72, 75, hellesItems, {
+			const dextrinous70C = calculateBrewMetrics(20, 72, 80, hellesItems, {
 				mashSteps: [{ temperatureC: 70.0, durationMinutes: 60, stepOrder: 1 }]
 			});
 
-			expect(hochkurz645C.finalGravity).toBe(1.012);
-			expect(hochkurz645C.alcoholByVolume).toBeGreaterThanOrEqual(5.05);
-			expect(hochkurz645C.finalGravity).toBeLessThan(standard67C.finalGravity);
-			expect(dextrinous70C.finalGravity).toBeGreaterThan(standard67C.finalGravity);
+			expect(
+				calculateMashAdjustedAttenuationPercent(75.0, [
+					{ temperatureC: 65.5, durationMinutes: 60, stepOrder: 1 }
+				])
+			).toBeCloseTo(75.0, 3);
+			expect(reference655C.originalGravity).toBe(1.048);
+			expect(reference655C.finalGravity).toBe(1.012);
+
+			expect(
+				calculateMashAdjustedAttenuationPercent(75.0, [
+					{ temperatureC: 62.5, durationMinutes: 60, stepOrder: 1 },
+					{ temperatureC: 72.0, durationMinutes: 20, stepOrder: 2 },
+					{ temperatureC: 78.0, durationMinutes: 10, stepOrder: 3 }
+				])
+			).toBeCloseTo(78.09, 1);
+			expect(hochkurzLongBeta.finalGravity).toBe(1.01);
+			expect(hochkurzLongBeta.alcoholByVolume).toBeGreaterThanOrEqual(4.85);
+			expect(hochkurzLongBeta.alcoholByVolume).toBeLessThanOrEqual(4.95);
+
+			expect(hochkurzShortBeta.finalGravity).toBeGreaterThan(reference655C.finalGravity);
+			expect(hochkurzLongBeta.finalGravity).toBeLessThan(reference655C.finalGravity);
+			expect(mediumFull67C.finalGravity).toBeGreaterThan(reference655C.finalGravity);
+			expect(dextrinous70C.finalGravity).toBeGreaterThan(mediumFull67C.finalGravity);
+			expect(dextrinous70C.finalGravity).toBe(1.016);
+
+			// Non-diastatic ceiling (86%) vs diastatic STA1+ yeast (>= 86%)
+			expect(
+				calculateMashAdjustedAttenuationPercent(84.0, [
+					{ temperatureC: 63.0, durationMinutes: 60, stepOrder: 1 }
+				])
+			).toBe(86.0);
+			expect(
+				calculateMashAdjustedAttenuationPercent(90.0, [
+					{ temperatureC: 63.0, durationMinutes: 60, stepOrder: 1 }
+				])
+			).toBeCloseTo(93.5, 3);
 		});
 
 		it('handles Sugar 100% fermentability, Extract yeast attenuation, explicit fermentabilityPercent, and Bottling exclusion', () => {
