@@ -23,6 +23,7 @@ test.describe('Brewer Personalization Settings Page', () => {
 		await expect(page.locator('[data-testid="tab-btn-defaults"]')).toBeVisible();
 		await expect(page.locator('[data-testid="tab-btn-connectivity"]')).toBeVisible();
 		await expect(page.locator('[data-testid="tab-btn-account"]')).toBeVisible();
+		await expect(page.locator('[data-testid="tab-btn-about"]')).toBeVisible();
 
 		// Check sections on Display & Units tab exist
 		await expect(page.getByRole('heading', { name: /Appearance|Utseende/i })).toBeVisible();
@@ -34,6 +35,11 @@ test.describe('Brewer Personalization Settings Page', () => {
 		await expect(
 			page.getByRole('heading', { name: /Brewing Equipment Defaults|Standardvärden/i })
 		).toBeVisible();
+
+		// Switch to About tab and verify installed version is shown
+		await page.locator('[data-testid="tab-btn-about"]').click();
+		await expect(page.getByRole('heading', { name: /About BrewYou|Om BrewYou/i })).toBeVisible();
+		await expect(page.locator('[data-testid="about-installed-version"]')).toBeVisible();
 	});
 
 	test('navigates to settings page when clicking settings link in sidebar on desktop', async ({

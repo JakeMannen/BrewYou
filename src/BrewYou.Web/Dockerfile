@@ -7,6 +7,8 @@ COPY package*.json ./
 RUN npm ci --legacy-peer-deps
 
 # Copy application source and build
+ARG APP_VERSION=dev
+ENV PUBLIC_APP_VERSION=${APP_VERSION}
 COPY . .
 RUN npm run build
 

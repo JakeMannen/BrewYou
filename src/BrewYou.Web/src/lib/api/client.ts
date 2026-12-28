@@ -72,6 +72,7 @@ import type {
 	RestorePreviewReportDto,
 	ExecuteRestoreRequest,
 	RestoreResultDto,
+	SystemInfoDto,
 	RecipeLabelDto,
 	UpdateRecipeLabelSettingsRequest,
 	TapDisplayLinkDto,
@@ -1175,6 +1176,12 @@ export const api = {
 				method: 'POST',
 				body: JSON.stringify(req)
 			});
+		}
+	},
+
+	system: {
+		async info(): Promise<SystemInfoDto> {
+			return request<SystemInfoDto>('/api/v1/system/info');
 		}
 	}
 };

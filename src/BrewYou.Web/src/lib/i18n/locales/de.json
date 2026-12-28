@@ -1625,7 +1625,17 @@
 			"defaults": "Sudhaus-Vorgaben",
 			"connectivity": "Netzwerk",
 			"backup": "Sicherung & Wiederherstellung",
-			"account": "Konto & Profil"
+			"account": "Konto & Profil",
+			"about": "Über"
+		},
+		"about": {
+			"title": "Über BrewYou",
+			"desc": "Anwendungsversion und Release-Informationen für deine BrewYou-Installation.",
+			"version_label": "Installierte Version",
+			"version_loading": "Version wird geprüft...",
+			"version_unknown": "Unbekannt",
+			"license_label": "Lizenz",
+			"license_value": "MIT — 100 % kostenlos & Open Source"
 		},
 		"profile": {
 			"title": "Brauerprofil",

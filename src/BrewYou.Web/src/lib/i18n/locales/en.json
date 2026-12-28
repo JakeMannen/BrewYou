@@ -1625,7 +1625,17 @@
 			"defaults": "Equipment Defaults",
 			"connectivity": "Network",
 			"backup": "Backup & Restore",
-			"account": "Account & Profile"
+			"account": "Account & Profile",
+			"about": "About"
+		},
+		"about": {
+			"title": "About BrewYou",
+			"desc": "Application version and release information for your BrewYou installation.",
+			"version_label": "Installed Version",
+			"version_loading": "Checking version...",
+			"version_unknown": "Unknown",
+			"license_label": "License",
+			"license_value": "MIT — 100% Free & Open Source"
 		},
 		"profile": {
 			"title": "Brewer Profile",

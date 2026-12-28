@@ -1686,3 +1686,7 @@ export interface RestoreResultDto {
 	generatedInvites: RestoredInviteInfoDto[];
 	warnings: string[];
 }
+
+export interface SystemInfoDto {
+	version: string;
+}
