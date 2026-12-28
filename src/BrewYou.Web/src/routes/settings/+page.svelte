@@ -66,9 +66,15 @@
 
 	import { SvelteURL } from 'svelte/reactivity';
 
-	type SettingsTab = 'units' | 'defaults' | 'connectivity' | 'backup' | 'account';
+	type SettingsTab = 'units' | 'defaults' | 'connectivity' | 'backup' | 'account' | 'about';
 
 	let activeTab = $state<SettingsTab>('units');
+
+	// Installed version state (for About tab)
+	const fallbackAppVersion =
+		(import.meta.env.PUBLIC_APP_VERSION as string | undefined)?.trim() || '';
+	let installedVersion = $state<string | null>(fallbackAppVersion || null);
+	let isLoadingVersion = $state(true);
 
 	// Profile form state
 	let displayName = $state(auth.user?.displayName || '');
@@ -348,7 +354,10 @@
 		// Resolve initial tab from query param or URL hash
 		const initialHash = typeof window !== 'undefined' ? window.location.hash : page.url.hash;
 		const urlTab = page.url.searchParams.get('tab') as SettingsTab | null;
-		if (urlTab && ['units', 'defaults', 'connectivity', 'backup', 'account'].includes(urlTab)) {
+		if (
+			urlTab &&
+			['units', 'defaults', 'connectivity', 'backup', 'account', 'about'].includes(urlTab)
+		) {
 			activeTab = urlTab;
 		} else if (
 			initialHash === '#connectivity' ||
@@ -362,6 +371,8 @@
 			activeTab = 'backup';
 		} else if (initialHash === '#account' || initialHash === '#profile') {
 			activeTab = 'account';
+		} else if (initialHash === '#about') {
+			activeTab = 'about';
 		}
 
 		const handleHashChange = () => {
@@ -371,11 +382,26 @@
 			else if (hash === '#defaults') activeTab = 'defaults';
 			else if (hash === '#backup') activeTab = 'backup';
 			else if (hash === '#account' || hash === '#profile') activeTab = 'account';
+			else if (hash === '#about') activeTab = 'about';
 			else if (hash === '#units') activeTab = 'units';
 		};
 		if (typeof window !== 'undefined') {
 			window.addEventListener('hashchange', handleHashChange);
 		}
+
+		void api.system
+			.info()
+			.then((info) => {
+				if (info?.version?.trim()) {
+					installedVersion = info.version.trim();
+				}
+			})
+			.catch(() => {
+				// Keep build-time fallback if the API is unreachable
+			})
+			.finally(() => {
+				isLoadingVersion = false;
+			});
 
 		if (settings.hasMqttConfigured) {
 			void settings.checkMqttStatus();
@@ -943,6 +969,24 @@
 		>
 			<User class="h-4 w-4" />
 			<span>{t('settings.tabs.account')}</span>
+		</button>
+
+		<!-- Tab 6: About -->
+		<button
+			type="button"
+			role="tab"
+			id="tab-about"
+			aria-selected={activeTab === 'about'}
+			aria-controls="panel-about"
+			data-testid="tab-btn-about"
+			onclick={() => setTab('about')}
+			class="flex min-h-[40px] cursor-pointer items-center gap-2 rounded-xl px-4 py-2 font-bold whitespace-nowrap transition-all {activeTab ===
+			'about'
+				? 'bg-amber-500 text-zinc-950 shadow-sm'
+				: 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'}"
+		>
+			<Info class="h-4 w-4" />
+			<span>{t('settings.tabs.about')}</span>
 		</button>
 	</div>
 
@@ -3436,6 +3480,71 @@
 					</div>
 				</section>
 			{/if}
+		</div>
+	{/if}
+
+	<!-- TAB PANEL 6: ABOUT -->
+	{#if activeTab === 'about'}
+		<div id="panel-about" role="tabpanel" aria-labelledby="tab-about" class="space-y-8">
+			<section
+				class="glass-panel rounded-2xl border border-zinc-200/80 p-5 sm:p-6 dark:border-white/[0.08]"
+				aria-labelledby="about-heading"
+			>
+				<div
+					class="flex items-center justify-between border-b border-zinc-200/80 pb-4 dark:border-white/[0.08]"
+				>
+					<div class="flex items-center gap-3">
+						<div
+							class="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400"
+						>
+							<Info class="h-5 w-5" />
+						</div>
+						<div>
+							<h2 id="about-heading" class="text-base font-bold text-zinc-900 dark:text-white">
+								{t('settings.about.title')}
+							</h2>
+							<p class="text-xs text-zinc-500 dark:text-zinc-400">
+								{t('settings.about.desc')}
+							</p>
+						</div>
+					</div>
+				</div>
+
+				<div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
+					<div
+						class="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]"
+					>
+						<p class="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+							{t('settings.about.version_label')}
+						</p>
+						<p
+							data-testid="about-installed-version"
+							class="mt-1.5 font-mono text-lg font-bold text-zinc-900 dark:text-white"
+						>
+							{#if isLoadingVersion && !installedVersion}
+								{t('settings.about.version_loading')}
+							{:else if installedVersion}
+								{installedVersion.startsWith('v') || installedVersion === 'dev'
+									? installedVersion
+									: `v${installedVersion}`}
+							{:else}
+								{t('settings.about.version_unknown')}
+							{/if}
+						</p>
+					</div>
+
+					<div
+						class="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-4 dark:border-white/[0.08] dark:bg-white/[0.03]"
+					>
+						<p class="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+							{t('settings.about.license_label')}
+						</p>
+						<p class="mt-1.5 text-sm font-semibold text-zinc-900 dark:text-white">
+							{t('settings.about.license_value')}
+						</p>
+					</div>
+				</div>
+			</section>
 		</div>
 	{/if}
 </div>

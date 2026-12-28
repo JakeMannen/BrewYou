@@ -277,4 +277,16 @@ describe('Bottle Label Print & Crop Feature Invariants', () => {
 		expect(batchContent).toContain('val.toFixed(1)');
 		expect(recipeContent).toContain('val.toFixed(1)');
 	});
+
+	it('uses the batch finished/packaged date helper instead of raw brewDate on printable batch labels', () => {
+		const batchPrintPath = path.resolve(
+			__dirname,
+			'../../../routes/batches/[id]/labels/print/+page.svelte'
+		);
+		const batchContent = fs.readFileSync(batchPrintPath, 'utf8');
+
+		expect(batchContent).toContain('formatBatchLabelDate(batch)');
+		expect(batchContent).toContain('{displayLabelDate}');
+		expect(batchContent).not.toContain('new Date(batch.brewDate).toLocaleDateString()');
+	});
 });

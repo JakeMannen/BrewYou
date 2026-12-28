@@ -8,10 +8,11 @@ COPY ["src/BrewYou.ServiceDefaults/BrewYou.ServiceDefaults.csproj", "src/BrewYou
 RUN dotnet restore "src/BrewYou.ApiService/BrewYou.ApiService.csproj"
 
 # Copy source files and publish
+ARG APP_VERSION=dev
 COPY ["src/BrewYou.ApiService/", "src/BrewYou.ApiService/"]
 COPY ["src/BrewYou.ServiceDefaults/", "src/BrewYou.ServiceDefaults/"]
 WORKDIR "/src/src/BrewYou.ApiService"
-RUN dotnet publish "BrewYou.ApiService.csproj" -c Release -o /app/publish /p:UseAppHost=false
+RUN dotnet publish "BrewYou.ApiService.csproj" -c Release -o /app/publish /p:UseAppHost=false "/p:InformationalVersion=${APP_VERSION}"
 
 # Runtime stage
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-alpine AS final

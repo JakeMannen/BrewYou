@@ -161,6 +161,8 @@ jobs:
           context: .
           file: src/BrewYou.ApiService/Dockerfile
           push: true
+          build-args: |
+            APP_VERSION=${{ needs.release.outputs.new_release_version }}
           tags: ${{ steps.meta-api.outputs.tags }}
           labels: ${{ steps.meta-api.outputs.labels }}
           cache-from: type=gha,scope=apiservice
@@ -184,6 +186,8 @@ jobs:
           context: src/BrewYou.Web
           file: src/BrewYou.Web/Dockerfile
           push: true
+          build-args: |
+            APP_VERSION=${{ needs.release.outputs.new_release_version }}
           tags: ${{ steps.meta-web.outputs.tags }}
           labels: ${{ steps.meta-web.outputs.labels }}
           cache-from: type=gha,scope=web

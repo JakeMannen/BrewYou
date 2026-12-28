@@ -455,6 +455,7 @@ if (app.Environment.IsDevelopment())
 }
 
 // Map minimal api route groups
+app.MapSystemEndpoints();
 app.MapAuthEndpoints().RequireRateLimiting("auth-rate-limit");
 app.MapIngredientEndpoints();
 app.MapRecipeEndpoints();

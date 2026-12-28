@@ -4,6 +4,7 @@
 	import { api, ApiClientError, resolveApiUrl } from '$lib/api/client';
 	import { t } from '$lib/i18n/index.svelte';
 	import { calculateActualAbv } from '$lib/calculators/brewing';
+	import { formatBatchLabelDate } from '$lib/utils/labelDate';
 	import { settings } from '$lib/stores/settings.svelte';
 	import { type BatchDetailDto, type RecipeLabelDto, getLabelImageUrl } from '$lib/types/api';
 	import { Printer, ArrowLeft, Loader2 } from '@lucide/svelte';
@@ -39,6 +40,7 @@
 	}
 
 	let displayAbv = $derived(formatAbv(computeBatchAbv(batch)));
+	let displayLabelDate = $derived(formatBatchLabelDate(batch));
 
 	const PRESETS = [
 		{ name: 'Small (50x70mm)', w: 50, h: 70, count: 12 },
@@ -260,7 +262,7 @@
 							</div>
 							<div class="flex items-center justify-between text-[7px] text-zinc-600">
 								<span class="truncate">{batch.recipeName ?? batch.beerStyle}</span>
-								<span>{new Date(batch.brewDate).toLocaleDateString()}</span>
+								<span data-testid="label-batch-date">{displayLabelDate}</span>
 							</div>
 						</div>
 					{:else if showAbv && displayAbv != null}
@@ -327,7 +329,7 @@
 						<div class="border-t border-amber-900/20 pt-1 text-zinc-700">
 							<div class="flex items-center justify-between font-mono text-[8px] font-semibold">
 								<span class="text-amber-800">{batch.batchCode}</span>
-								<span>{new Date(batch.brewDate).toLocaleDateString()}</span>
+								<span data-testid="label-batch-date">{displayLabelDate}</span>
 							</div>
 						</div>
 					</div>

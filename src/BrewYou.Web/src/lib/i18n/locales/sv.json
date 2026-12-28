@@ -1156,7 +1156,17 @@
 			"defaults": "Standardvärden",
 			"connectivity": "Nätverk",
 			"backup": "Säkerhetskopiering",
-			"account": "Konto & Profil"
+			"account": "Konto & Profil",
+			"about": "Om"
+		},
+		"about": {
+			"title": "Om BrewYou",
+			"desc": "Applikationsversion och versionsinformation för din BrewYou-installation.",
+			"version_label": "Installerad version",
+			"version_loading": "Kontrollerar version...",
+			"version_unknown": "Okänd",
+			"license_label": "Licens",
+			"license_value": "MIT — 100 % fri och öppen källkod"
 		},
 		"profile": {
 			"title": "Bryggarprofil",
