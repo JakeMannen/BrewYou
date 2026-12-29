@@ -37,7 +37,28 @@ public record BatchSummaryDto(
     string? RecipeName = null,
     Guid? FermentationSensorId = null,
     string? FermentationSensorName = null,
-    bool IsHistorical = false
+    bool IsHistorical = false,
+    decimal? TargetAbv = null,
+    decimal? TargetIbu = null,
+    int? BoilTimeMinutes = null,
+    decimal? BrewhouseEfficiency = null,
+    DateTime? CompletedAt = null,
+    Guid? PackagingVesselId = null,
+    string? PackagingVesselName = null,
+    EquipmentSubtype? PackagingVesselSubtype = null,
+    EquipmentSubtype? MashTunSubtype = null,
+    EquipmentSubtype? BoilerSubtype = null,
+    EquipmentSubtype? FermenterSubtype = null,
+    decimal? TargetPreBoilVolumeLiters = null,
+    decimal? MeasuredPreBoilVolumeLiters = null,
+    decimal? MeasuredPreBoilGravity = null,
+    decimal? TargetPostBoilVolumeLiters = null,
+    decimal? MeasuredPostBoilVolumeLiters = null,
+    decimal? MeasuredPackagedVolumeLiters = null,
+    int? MashStepsCompleted = null,
+    int? MashStepsTotal = null,
+    decimal? ActiveMashStepTargetTempC = null,
+    string? ActiveStageSensorName = null
 );
 
 public record BatchReadingDto(

@@ -1073,6 +1073,27 @@ export interface BatchSummaryDto {
 	createdAt: string;
 	updatedAt: string;
 	isHistorical?: boolean;
+	targetAbv?: number | null;
+	targetIbu?: number | null;
+	boilTimeMinutes?: number | null;
+	brewhouseEfficiency?: number | null;
+	completedAt?: string | null;
+	packagingVesselId?: string | null;
+	packagingVesselName?: string | null;
+	packagingVesselSubtype?: EquipmentSubtype | null;
+	mashTunSubtype?: EquipmentSubtype | null;
+	boilerSubtype?: EquipmentSubtype | null;
+	fermenterSubtype?: EquipmentSubtype | null;
+	targetPreBoilVolumeLiters?: number | null;
+	measuredPreBoilVolumeLiters?: number | null;
+	measuredPreBoilGravity?: number | null;
+	targetPostBoilVolumeLiters?: number | null;
+	measuredPostBoilVolumeLiters?: number | null;
+	measuredPackagedVolumeLiters?: number | null;
+	mashStepsCompleted?: number | null;
+	mashStepsTotal?: number | null;
+	activeMashStepTargetTempC?: number | null;
+	activeStageSensorName?: string | null;
 }
 
 export interface BatchReadingDto {

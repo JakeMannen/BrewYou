@@ -61,6 +61,7 @@ public class BatchService : IBatchService
             .Include(b => b.Boiler)
             .Include(b => b.Fermenter)
             .Include(b => b.PackagingVessel)
+            .Include(b => b.VolumeProfile)
             .Include(b => b.SensorAssignments)
                 .ThenInclude(sa => sa.Equipment)
             .Where(b => b.UserId == userId);
@@ -132,12 +133,35 @@ public class BatchService : IBatchService
                 .ToDictionary(g => g.Key, g => (IReadOnlyList<EquipmentReadingSummary>)g.ToList())
             : new Dictionary<Guid, IReadOnlyList<EquipmentReadingSummary>>();
 
+        var mashStepsByBatch = batchIds.Count > 0
+            ? (await _db.BatchMashSteps
+                .AsNoTracking()
+                .Where(s => batchIds.Contains(s.BatchId))
+                .OrderBy(s => s.StepOrder)
+                .Select(s => new MashStepSummary(s.BatchId, s.StepOrder, s.TargetTemperatureC, s.IsCompleted))
+                .ToListAsync())
+                .GroupBy(s => s.BatchId)
+                .ToDictionary(g => g.Key, g => (IReadOnlyList<MashStepSummary>)g.ToList())
+            : new Dictionary<Guid, IReadOnlyList<MashStepSummary>>();
+
+        var packageCompletedAtByBatch = batchIds.Count > 0
+            ? (await _db.BatchStageHistories
+                .AsNoTracking()
+                .Where(sh => batchIds.Contains(sh.BatchId) && sh.Stage == BrewStage.Package && sh.CompletedAt.HasValue)
+                .Select(sh => new { sh.BatchId, sh.CompletedAt })
+                .ToListAsync())
+                .GroupBy(sh => sh.BatchId)
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.CompletedAt).First().CompletedAt)
+            : new Dictionary<Guid, DateTime?>();
+
         var today = TodayUtc;
         var items = batches.Select(b =>
         {
             equipmentReadingsByBatch.TryGetValue(b.Id, out var eqReadings);
             latestBatchReadingByBatch.TryGetValue(b.Id, out var latestBatchReading);
             latestBatchReadingTempByBatch.TryGetValue(b.Id, out var latestBatchTempReading);
+            mashStepsByBatch.TryGetValue(b.Id, out var mashSteps);
+            packageCompletedAtByBatch.TryGetValue(b.Id, out var packageCompletedAt);
             var (vesselTempC, tempSourceSensor, tempTimestamp) = ResolveVesselTempC(b, eqReadings, latestBatchTempReading);
             var (currentGravity, gravitySourceSensor, gravityTimestamp) = ResolveCurrentGravity(b, eqReadings, latestBatchReading);
             var alcoholByVolume = b.AlcoholByVolume;
@@ -162,6 +186,23 @@ public class BatchService : IBatchService
                     ?? BatchTelemetryResolver.ResolvePrimaryCellarSensor(b);
             }
 
+            string? activeStageSensorName = null;
+            if (BatchLifecycle.OccupiesLiveEquipment(b))
+            {
+                activeStageSensorName = BatchTelemetryResolver.IsCellarStage(b.CurrentStage)
+                    ? fermentationSensor?.Name
+                    : BatchTelemetryResolver.GetStageScopedSensorAssignments(b, b.CurrentStage)
+                        .Select(sa => sa.Equipment?.Name)
+                        .FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
+            }
+
+            int? mashStepsTotal = mashSteps is { Count: > 0 } ? mashSteps.Count : null;
+            int? mashStepsCompleted = mashSteps is { Count: > 0 } ? mashSteps.Count(s => s.IsCompleted) : null;
+            decimal? activeMashStepTargetTempC = mashSteps is { Count: > 0 }
+                ? (mashSteps.FirstOrDefault(s => !s.IsCompleted)?.TargetTemperatureC
+                   ?? mashSteps[^1].TargetTemperatureC)
+                : null;
+
             return new BatchSummaryDto(
                 b.Id,
                 b.BatchCode,
@@ -171,7 +212,7 @@ public class BatchService : IBatchService
                 b.Status,
                 b.CurrentStage,
                 b.BrewDate,
-                Math.Max(0, today.DayNumber - b.BrewDate.DayNumber),
+                CalculateBatchDurationDays(b, today, packageCompletedAt),
                 b.TargetOg,
                 b.MeasuredOg,
                 currentGravity,
@@ -195,7 +236,28 @@ public class BatchService : IBatchService
                 b.Recipe?.Name ?? b.RecipeName,
                 fermentationSensor?.Id,
                 fermentationSensor?.Name,
-                b.IsHistorical
+                b.IsHistorical,
+                b.TargetAbv,
+                b.TargetIbu,
+                b.BoilTimeMinutes,
+                b.BrewhouseEfficiency,
+                b.CompletedAt ?? packageCompletedAt,
+                b.PackagingVesselId,
+                b.PackagingVessel?.Name,
+                b.PackagingVessel?.Subtype,
+                b.MashTun?.Subtype,
+                b.Boiler?.Subtype,
+                b.Fermenter?.Subtype,
+                b.VolumeProfile?.TargetPreBoilVolumeLiters,
+                b.VolumeProfile?.MeasuredPreBoilVolumeLiters,
+                b.VolumeProfile?.MeasuredPreBoilGravity,
+                b.VolumeProfile?.TargetPostBoilVolumeLiters,
+                b.VolumeProfile?.MeasuredPostBoilVolumeLiters,
+                b.VolumeProfile?.MeasuredPackagedVolumeLiters,
+                mashStepsCompleted,
+                mashStepsTotal,
+                activeMashStepTargetTempC,
+                activeStageSensorName
             );
         }).ToList();
 
@@ -203,8 +265,26 @@ public class BatchService : IBatchService
         return (items, meta);
     }
 
+    public static int CalculateBatchDurationDays(Batch batch, DateOnly todayUtc, DateTime? packageStageCompletedAt = null)
+    {
+        if (batch.Status == BatchStatus.Planned)
+        {
+            return 0;
+        }
+
+        if (batch.Status is BatchStatus.Completed or BatchStatus.Archived)
+        {
+            var completedUtc = batch.CompletedAt ?? packageStageCompletedAt ?? batch.UpdatedAt;
+            var completedDate = DateOnly.FromDateTime(NormalizeUtcTimestamp(completedUtc));
+            return Math.Max(0, completedDate.DayNumber - batch.BrewDate.DayNumber);
+        }
+
+        return Math.Max(0, todayUtc.DayNumber - batch.BrewDate.DayNumber);
+    }
+
     private sealed record BatchReadingSummary(Guid BatchId, DateTime Timestamp, decimal SpecificGravity, decimal? TemperatureC);
     private sealed record EquipmentReadingSummary(Guid BatchId, Guid? EquipmentId, BrewStage? Stage, DateTime Timestamp, decimal TemperatureC, decimal? SpecificGravity);
+    private sealed record MashStepSummary(Guid BatchId, int StepOrder, decimal TargetTemperatureC, bool IsCompleted);
 
     private static (decimal? Value, Equipment? SourceSensor, DateTime Timestamp) ResolveCurrentGravity(
         Batch batch,
@@ -2987,7 +3067,10 @@ public class BatchService : IBatchService
             Status: b.Status,
             CurrentStage: b.CurrentStage,
             BrewDate: b.BrewDate,
-            DaysActive: Math.Max(0, today.DayNumber - b.BrewDate.DayNumber),
+            DaysActive: CalculateBatchDurationDays(
+                b,
+                today,
+                b.StageHistory.FirstOrDefault(sh => sh.Stage == BrewStage.Package && sh.CompletedAt.HasValue)?.CompletedAt),
             TargetOg: b.TargetOg,
             TargetFg: b.TargetFg,
             TargetAbv: b.TargetAbv,
