@@ -20,11 +20,10 @@
 		applyEquipmentTelemetryToBatches,
 		getActiveStageVesselIds
 	} from '$lib/utils/batchTelemetry';
+	import { buildBatchCardViewModel, type BatchCardMetricTone } from '$lib/utils/batchCardDisplay';
 	import type { BatchSummaryDto, BatchStatus, EquipmentTelemetryUpdateDto } from '$lib/types/api';
 	import BeerGlass from '$lib/components/brewery/BeerGlass.svelte';
-	import BrewStageTracker, {
-		type BrewStage as UiBrewStage
-	} from '$lib/components/brewery/BrewStageTracker.svelte';
+	import BrewStageTracker from '$lib/components/brewery/BrewStageTracker.svelte';
 	import BatchQrModal from '$lib/components/batches/BatchQrModal.svelte';
 
 	let statusFilter = $state<'all' | BatchStatus>('all');
@@ -236,58 +235,26 @@
 		}
 	}
 
-	function getUiStages(
-		currentStage: string,
-		status: BatchStatus,
-		b?: BatchSummaryDto
-	): UiBrewStage[] {
-		const hasFermenter = Boolean(b?.fermenterId);
-		const stages: UiBrewStage[] = [
-			{
-				id: 'mash',
-				label: t('batches.stages.mash'),
-				status: 'pending',
-				equipmentSubtype: 'AllInOne',
-				fillPercent: 75
-			},
-			{
-				id: 'boil',
-				label: t('batches.stages.boil'),
-				status: 'pending',
-				equipmentSubtype: 'Pan',
-				fillPercent: 85
-			},
-			{
-				id: 'ferment',
-				label: t('batches.stages.ferment'),
-				status: 'pending',
-				equipmentSubtype: 'ConicalFermenter',
-				fillPercent: hasFermenter ? 80 : 0,
-				equipmentName: b?.fermenterName ?? undefined
-			},
-			{
-				id: 'condition',
-				label: t('batches.stages.condition'),
-				status: 'pending',
-				equipmentSubtype: 'Carboy',
-				fillPercent: hasFermenter ? 80 : 0
-			},
-			{
-				id: 'package',
-				label: t('batches.stages.package'),
-				status: 'pending',
-				equipmentSubtype: 'Bottle',
-				fillPercent: 90
-			}
-		];
-		const stageNames = ['Mash', 'Boil', 'Ferment', 'Condition', 'Package'];
-		const currentIdx = stageNames.findIndex((s) => s.toLowerCase() === currentStage.toLowerCase());
+	function getMetricToneClass(tone: BatchCardMetricTone): string {
+		switch (tone) {
+			case 'amber':
+				return 'text-amber-600 dark:text-amber-400';
+			case 'emerald':
+				return 'text-emerald-600 dark:text-emerald-400';
+			case 'cyan':
+				return 'text-cyan-600 dark:text-cyan-400';
+			default:
+				return 'text-zinc-800 dark:text-zinc-200';
+		}
+	}
 
-		return stages.map((stg, idx) => {
-			if (status === 'Completed') return { ...stg, status: 'completed' };
-			if (idx < currentIdx) return { ...stg, status: 'completed' };
-			if (idx === currentIdx) return { ...stg, status: 'in_progress' };
-			return stg;
+	function getBatchCardModel(batch: BatchSummaryDto) {
+		return buildBatchCardViewModel(batch, {
+			t,
+			formatNumber,
+			formatTemperature: (c, d) => settings.formatTemperature(c, d),
+			formatVolume: (l, d) => settings.formatVolume(l, d),
+			formatGravity: (sg, d) => settings.formatGravity(sg, d)
 		});
 	}
 </script>
@@ -417,7 +384,7 @@
 		<div class="grid grid-cols-1 gap-5 lg:grid-cols-2">
 			{#each filteredBatches as batch (batch.id)}
 				{@const badge = getStatusBadge(batch.status)}
-				{@const stages = getUiStages(batch.currentStage, batch.status, batch)}
+				{@const card = getBatchCardModel(batch)}
 				<article
 					class="glass-panel group relative flex flex-col justify-between rounded-3xl border border-zinc-200/80 p-5 transition-all duration-200 hover:border-amber-500/40 hover:shadow-lg dark:border-white/[0.08]"
 				>
@@ -464,95 +431,73 @@
 							class="rounded-2xl border border-zinc-200/50 bg-zinc-50/50 px-2 py-1 dark:border-white/5 dark:bg-zinc-950/40"
 						>
 							<BrewStageTracker
-								{stages}
-								currentStageId={batch.currentStage.toLowerCase()}
+								stages={card.stages}
+								currentStageId={batch.status === 'Planned'
+									? undefined
+									: batch.currentStage.toLowerCase()}
 								interactive={false}
 							/>
 						</div>
 
-						<!-- Vital Metrics HUD Grid -->
+						<!-- Stage-Aware Vital Metrics HUD Grid -->
 						<div class="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5">
-							<div
-								class="rounded-xl border border-zinc-200/60 bg-zinc-100/50 p-2.5 text-center dark:border-white/5 dark:bg-zinc-900/60"
-							>
-								<span class="block text-[10px] font-semibold tracking-wider text-zinc-400 uppercase"
-									>{batch.alcoholByVolume
-										? t('batches.workspace.current_abv')
-										: t('batches.target_abv')}</span
+							{#each card.metrics as metric (metric.id)}
+								<div
+									class="rounded-xl border border-zinc-200/60 bg-zinc-100/50 p-2.5 text-center dark:border-white/5 dark:bg-zinc-900/60"
 								>
-								<span class="font-mono text-sm font-bold text-amber-600 dark:text-amber-400"
-									>{batch.alcoholByVolume
-										? `${formatNumber(batch.alcoholByVolume, 2)}%`
-										: '—'}</span
-								>
-							</div>
-
-							<div
-								class="rounded-xl border border-zinc-200/60 bg-zinc-100/50 p-2.5 text-center dark:border-white/5 dark:bg-zinc-900/60"
-							>
-								<span class="block text-[10px] font-semibold tracking-wider text-zinc-400 uppercase"
-									>{batch.measuredOg
-										? t('batches.measured_og')
-										: t('batches.telemetry.target_og')}</span
-								>
-								<span class="font-mono text-sm font-bold text-zinc-800 dark:text-zinc-200"
-									>{formatNumber(batch.measuredOg ?? batch.targetOg, 3)}</span
-								>
-							</div>
-
-							<div
-								class="rounded-xl border border-zinc-200/60 bg-zinc-100/50 p-2.5 text-center dark:border-white/5 dark:bg-zinc-900/60"
-							>
-								<span class="block text-[10px] font-semibold tracking-wider text-zinc-400 uppercase"
-									>{t('batches.current_gravity')}</span
-								>
-								<span class="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">
-									{#if batch.currentGravity}
-										{formatNumber(batch.currentGravity, 3)}
-									{:else if batch.currentStage === 'Mash' || batch.currentStage === 'Boil'}
-										—
-									{:else}
-										{formatNumber(batch.measuredOg ?? batch.targetOg, 3)}
+									<span
+										class="block truncate text-[10px] font-semibold tracking-wider text-zinc-400 uppercase"
+										>{metric.label}</span
+									>
+									<span
+										data-testid={metric.testId}
+										class="block truncate font-mono text-sm font-bold {getMetricToneClass(
+											metric.tone
+										)}">{metric.value}</span
+									>
+									{#if metric.subValue}
+										<span class="block truncate text-[10px] text-zinc-500 dark:text-zinc-400"
+											>{metric.subValue}</span
+										>
 									{/if}
-								</span>
-							</div>
-
-							<div
-								class="rounded-xl border border-zinc-200/60 bg-zinc-100/50 p-2.5 text-center dark:border-white/5 dark:bg-zinc-900/60"
-							>
-								<span class="block text-[10px] font-semibold tracking-wider text-zinc-400 uppercase"
-									>{t('batches.vessel_temp')}</span
-								>
-								<span
-									data-testid="batch-card-vessel-temp"
-									class="font-mono text-sm font-bold text-cyan-600 dark:text-cyan-400"
-									>{batch.vesselTempC !== null && batch.vesselTempC !== undefined
-										? settings.formatTemperature(batch.vesselTempC)
-										: '—'}</span
-								>
-							</div>
+								</div>
+							{/each}
 						</div>
 					</div>
 
-					<!-- Card Footer: Fermenter Info & Telemetry Link -->
+					<!-- Card Footer: Stage Vessel / Packaging Info & Duration -->
 					<div
 						class="mt-4 flex items-center justify-between border-t border-zinc-200/60 pt-3 text-xs text-zinc-500 dark:border-white/5 dark:text-zinc-400"
 					>
 						<div class="flex min-w-0 flex-wrap items-center gap-2">
-							<span class="truncate font-medium text-zinc-700 dark:text-zinc-300"
-								>{batch.fermenterName || t('batches.workspace.no_fermenter_assigned')}</span
-							>
-							{#if batch.fermentationSensorName}
+							{#if card.footer.equipmentLabel}
+								<span
+									data-testid="batch-card-equipment-label"
+									class="truncate font-medium text-zinc-700 dark:text-zinc-300"
+									>{card.footer.equipmentLabel}</span
+								>
+							{/if}
+							{#if card.footer.packagingBadge}
+								<span
+									data-testid="batch-card-packaging-badge"
+									class="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+								>
+									{card.footer.packagingBadge}
+								</span>
+							{/if}
+							{#if card.footer.sensorName}
 								<span
 									data-testid="batch-card-sensor-badge"
 									class="inline-flex items-center gap-1 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[10px] font-semibold text-cyan-700 dark:text-cyan-300"
 								>
 									<Radio class="h-3 w-3" aria-hidden="true" />
-									<span class="truncate">{batch.fermentationSensorName}</span>
+									<span class="truncate">{card.footer.sensorName}</span>
 								</span>
 							{/if}
-							<span>•</span>
-							<span>{t('batches.days_active', { days: batch.daysActive })}</span>
+							{#if card.footer.equipmentLabel || card.footer.sensorName}
+								<span>•</span>
+							{/if}
+							<span data-testid="batch-card-duration">{card.footer.durationLabel}</span>
 						</div>
 
 						<div class="flex items-center gap-2">

@@ -2708,4 +2708,116 @@ public class BatchEndpointTests : IClassFixture<WebApplicationFactory<Program>>
             SensorAssignments: new List<BatchSensorAssignmentInput> { new(sensorId, BrewStage.Ferment, null) }));
         batch2Res.StatusCode.Should().Be(HttpStatusCode.Conflict);
     }
+
+    [Fact]
+    public void CalculateBatchDurationDays_FreezesAtCompletionDate_AndReturnsZeroForPlanned()
+    {
+        var brewDate = new DateOnly(2026, 1, 10);
+        var today = new DateOnly(2026, 3, 1);
+
+        var activeBatch = new Batch
+        {
+            UserId = "u1",
+            BatchCode = "B-ACT-01",
+            Name = "Active Ale",
+            Status = BatchStatus.Fermenting,
+            CurrentStage = BrewStage.Ferment,
+            BrewDate = brewDate
+        };
+        BatchService.CalculateBatchDurationDays(activeBatch, today).Should().Be(50);
+
+        var completedBatch = new Batch
+        {
+            UserId = "u1",
+            BatchCode = "B-CMP-01",
+            Name = "Packaged Ale",
+            Status = BatchStatus.Completed,
+            CurrentStage = BrewStage.Package,
+            BrewDate = brewDate,
+            CompletedAt = new DateTime(2026, 1, 24, 15, 0, 0, DateTimeKind.Utc)
+        };
+        BatchService.CalculateBatchDurationDays(completedBatch, today).Should().Be(14);
+
+        var completedWithStageFallback = new Batch
+        {
+            UserId = "u1",
+            BatchCode = "B-CMP-02",
+            Name = "Fallback Packaged Ale",
+            Status = BatchStatus.Completed,
+            CurrentStage = BrewStage.Package,
+            BrewDate = brewDate,
+            CompletedAt = null
+        };
+        BatchService.CalculateBatchDurationDays(
+            completedWithStageFallback,
+            today,
+            new DateTime(2026, 1, 21, 12, 0, 0, DateTimeKind.Utc)).Should().Be(11);
+
+        var plannedBatch = new Batch
+        {
+            UserId = "u1",
+            BatchCode = "B-PLN-01",
+            Name = "Planned Pilsner",
+            Status = BatchStatus.Planned,
+            CurrentStage = BrewStage.Mash,
+            BrewDate = new DateOnly(2026, 3, 10)
+        };
+        BatchService.CalculateBatchDurationDays(plannedBatch, today).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task GetBatches_PopulatesStageAwareSummaryMetrics_AndFreezesDaysActiveWhenPackaged()
+    {
+        var (client, _, boilerId, fermenterId, kegId) = await CreateAuthenticatedUserWithEquipmentAsync();
+
+        var brewDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-14));
+        var createRes = await client.PostAsJsonAsync("/api/v1/batches", new CreateBatchRequest(
+            null, $"B-STG-{Guid.NewGuid():N}"[..16], "Stage Card IPA", "West Coast IPA",
+            brewDate, 20m, 1.056m, 1.012m, 5.8m, 42m, 8.5m, 60, 75m,
+            boilerId, fermenterId,
+            CustomMashSteps: new List<BatchMashStepInputDto>
+            {
+                new(1, "Saccharification", MashStepType.Infusion, 65.0m, 60),
+                new(2, "Mash Out", MashStepType.Temperature, 76.0m, 10)
+            }));
+        createRes.StatusCode.Should().Be(HttpStatusCode.Created);
+        var batch = (await createRes.Content.ReadFromJsonAsync<ApiResponse<BatchDetailDto>>())!.Data!;
+
+        // Mash stage summary
+        var mashSummary = (await (await client.GetAsync("/api/v1/batches"))
+            .Content.ReadFromJsonAsync<ApiResponse<List<BatchSummaryDto>>>())!.Data!
+            .Single(b => b.Id == batch.Id);
+        mashSummary.TargetAbv.Should().Be(5.8m);
+        mashSummary.TargetIbu.Should().Be(42m);
+        mashSummary.BoilTimeMinutes.Should().Be(60);
+        mashSummary.MashStepsTotal.Should().Be(2);
+        mashSummary.MashStepsCompleted.Should().Be(0);
+        mashSummary.ActiveMashStepTargetTempC.Should().Be(65.0m);
+        mashSummary.TargetPreBoilVolumeLiters.Should().NotBeNull();
+        mashSummary.BoilerSubtype.Should().NotBeNull();
+        mashSummary.DaysActive.Should().Be(14);
+
+        // Advance to Package / Completed into a Keg
+        var pkgRes = await client.PatchAsJsonAsync($"/api/v1/batches/{batch.Id}/stage",
+            new AdvanceBatchStageRequest(
+                BrewStage.Package,
+                MeasuredOg: 1.055m,
+                MeasuredFg: 1.011m,
+                PackagingVesselId: kegId,
+                MeasuredPackagedVolumeLiters: 19.0m,
+                Force: true));
+        pkgRes.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var finishedSummary = (await (await client.GetAsync("/api/v1/batches"))
+            .Content.ReadFromJsonAsync<ApiResponse<List<BatchSummaryDto>>>())!.Data!
+            .Single(b => b.Id == batch.Id);
+        finishedSummary.Status.Should().Be(BatchStatus.Completed);
+        finishedSummary.CompletedAt.Should().NotBeNull();
+        finishedSummary.DaysActive.Should().Be(14);
+        finishedSummary.PackagingVesselId.Should().Be(kegId);
+        finishedSummary.PackagingVesselName.Should().NotBeNullOrWhiteSpace();
+        finishedSummary.PackagingVesselSubtype.Should().NotBeNull();
+        finishedSummary.MeasuredPackagedVolumeLiters.Should().Be(19.0m);
+        finishedSummary.ActiveStageSensorName.Should().BeNull();
+    }
 }
