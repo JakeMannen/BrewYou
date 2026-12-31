@@ -1,4 +1,4 @@
-import type { IngredientUsage, RecipeIngredientOutputDto } from '$lib/types/api';
+import type { IngredientUsage, MashStepType, RecipeIngredientOutputDto } from '$lib/types/api';
 
 export interface PrintableBoilRow {
 	key: string;
@@ -20,6 +20,7 @@ export interface PrintableTimingLabels {
 	whirlpoolLabel: string;
 	flameoutLabel: string;
 	minutesShortLabel: string;
+	daysLabel?: string;
 	firstWortDurationText: string;
 	rampDurationText: string;
 	usages: Record<IngredientUsage, string>;
@@ -140,7 +141,10 @@ export function buildPrintableBoilSchedule(
  */
 export function formatPrintableStageTiming(
 	item: Pick<RecipeIngredientOutputDto, 'usage' | 'durationMinutes'>,
-	labels: Pick<PrintableTimingLabels, 'flameoutLabel' | 'minutesShortLabel' | 'usages'>
+	labels: Pick<
+		PrintableTimingLabels,
+		'flameoutLabel' | 'minutesShortLabel' | 'daysLabel' | 'usages'
+	>
 ): string {
 	const baseUsage = labels.usages[item.usage] ?? item.usage;
 	const hasDuration =
@@ -161,6 +165,72 @@ export function formatPrintableStageTiming(
 	if ((item.usage === 'FirstWort' || item.usage === 'Whirlpool') && mins > 0) {
 		return `${baseUsage} • ${mins} ${labels.minutesShortLabel}`;
 	}
+	if (
+		(item.usage === 'DryHop' || item.usage === 'Primary' || item.usage === 'Secondary') &&
+		mins > 0
+	) {
+		const days = Math.round((mins >= 120 ? mins / 1440 : mins) * 10) / 10;
+		const formattedDays = Number.isInteger(days) ? String(days) : days.toFixed(1);
+		const unit = labels.daysLabel ?? 'd';
+		return `${baseUsage} • ${formattedDays} ${unit}`;
+	}
 
 	return baseUsage;
+}
+
+/**
+ * Resolves the water volume (in liters) to print for a mash step row so the Mash Steps table
+ * stays strictly consistent with the Water & Volume Schedule above it:
+ * - For extract/no-grain recipes, returns null (no mash strike water).
+ * - For the first mash step (stepIndex === 0), always returns the calculated strikeWaterLiters
+ *   so it never conflicts with the Strike Water row when a recipe carries a stale infuseAmountLiters
+ *   from another equipment profile or 0-indexed stepOrder.
+ * - For subsequent steps, only returns scaled infuseAmountLiters for Infusion steps.
+ */
+export function resolvePrintableMashStepWaterLiters(
+	step: { type: MashStepType; infuseAmountLiters?: number | null },
+	stepIndex: number,
+	strikeWaterLiters: number,
+	scaleFactor: number,
+	hasMashGrain: boolean
+): number | null {
+	if (!hasMashGrain) {
+		return null;
+	}
+	if (stepIndex === 0) {
+		return strikeWaterLiters > 0 ? strikeWaterLiters : null;
+	}
+	if (
+		step.type === 'Infusion' &&
+		step.infuseAmountLiters !== null &&
+		step.infuseAmountLiters !== undefined &&
+		step.infuseAmountLiters > 0
+	) {
+		return step.infuseAmountLiters * scaleFactor;
+	}
+	return null;
+}
+
+/**
+ * Calculates target pre-boil specific gravity from target OG and cold post-boil / pre-boil volumes
+ * using extract mass conservation: preBoilSG = 1 + (OG - 1) * (V_postBoil / V_preBoil).
+ */
+export function calculateTargetPreBoilGravity(
+	originalGravity: number,
+	targetPostBoilVolumeLiters: number,
+	targetPreBoilVolumeLiters: number
+): number | null {
+	if (
+		!Number.isFinite(originalGravity) ||
+		originalGravity <= 1.0 ||
+		!Number.isFinite(targetPostBoilVolumeLiters) ||
+		targetPostBoilVolumeLiters <= 0 ||
+		!Number.isFinite(targetPreBoilVolumeLiters) ||
+		targetPreBoilVolumeLiters <= 0
+	) {
+		return null;
+	}
+	const preBoilSg =
+		1.0 + ((originalGravity - 1.0) * targetPostBoilVolumeLiters) / targetPreBoilVolumeLiters;
+	return Math.round(preBoilSg * 1000) / 1000;
 }

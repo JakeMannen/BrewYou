@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'fs';
+import path from 'path';
 import en from '$lib/i18n/locales/en.json';
 import sv from '$lib/i18n/locales/sv.json';
 import de from '$lib/i18n/locales/de.json';
@@ -132,5 +134,16 @@ describe('BatchQrModal Logic & Contract Invariants', () => {
 
 		handleKeydown({ key: 'Escape' }, false);
 		expect(closed).toBe(false);
+	});
+
+	it('scopes print visibility hiding so it does not blank out other printable pages', () => {
+		const modalPath = path.resolve(__dirname, './BatchQrModal.svelte');
+		const content = fs.readFileSync(modalPath, 'utf8');
+
+		expect(content).not.toContain(':global(body *)');
+		expect(content).toContain(":global(body:has([data-testid='batch-qr-modal']) *)");
+		expect(content).toContain(
+			":global(body:has([data-testid='batch-qr-modal'])) .print-label-card"
+		);
 	});
 });

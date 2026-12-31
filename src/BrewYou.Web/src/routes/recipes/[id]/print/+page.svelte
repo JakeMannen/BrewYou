@@ -21,7 +21,9 @@
 	import { estimateEquipmentStrikeTempC } from '$lib/calculators/calculators';
 	import {
 		buildPrintableBoilSchedule,
+		calculateTargetPreBoilGravity,
 		formatPrintableStageTiming,
+		resolvePrintableMashStepWaterLiters,
 		splitPrintableStageIngredients,
 		type PrintableBoilRow,
 		type PrintableTimingLabels
@@ -47,8 +49,15 @@
 
 	let boilers = $derived(equipment.filter((e) => e.type === 'Boiler'));
 	let fermenters = $derived(equipment.filter((e) => e.type === 'Fermenter'));
+	let packagingVessels = $derived(equipment.filter((e) => e.type === 'Keg'));
 	let selectedBoiler = $derived(boilers.find((b) => b.id === selectedBoilerId) ?? null);
 	let defaultFermenterLoss = $derived(fermenters[0]?.trubLossLiters ?? 1.5);
+	let defaultPackagingLoss = $derived(
+		packagingVessels[0]?.packagingLossLiters ??
+			fermenters[0]?.packagingLossLiters ??
+			selectedBoiler?.packagingLossLiters ??
+			0.5
+	);
 
 	let volumePresetsLiters = $derived(
 		settings.volumeUnit === 'Gallons'
@@ -96,7 +105,7 @@
 			targetBatchSizeLiters,
 			targetVolumeBasis,
 			defaultFermenterLoss,
-			selectedBoiler?.packagingLossLiters ?? 0.5
+			defaultPackagingLoss
 		)
 	);
 
@@ -105,20 +114,22 @@
 			(selectedBoiler.subtype === 'AllInOne' || selectedBoiler.subtype === 'Pan')
 	);
 
+	let hasMashGrain = $derived(provisionalGrainKg > 0);
+
 	let waterSchedule = $derived.by(() => {
 		const boilTime = recipe?.boilTimeMinutes ?? 60;
 		return calculateWaterRequirements({
 			targetBatchSizeLiters,
 			targetBasis: targetVolumeBasis,
-			spargeEnabled: true,
+			spargeEnabled: hasMashGrain,
 			boilTimeMinutes: boilTime,
-			totalGrainWeightKg: Math.max(0.1, provisionalGrainKg),
+			totalGrainWeightKg: Math.max(0, provisionalGrainKg),
 			boilOffRatePerHour: selectedBoiler?.boilOffRatePerHour ?? 3.0,
 			kettleTrubLossLiters: selectedBoiler?.trubLossLiters ?? 1.5,
 			mashTunDeadSpaceLiters: selectedBoiler?.mashTunDeadSpaceLiters ?? 0.0,
 			fermenterLossLiters: defaultFermenterLoss,
-			packagingLossLiters: selectedBoiler?.packagingLossLiters ?? 0.5,
-			coolingShrinkagePercent: isAllInOneBoiler ? 0.0 : 4.0,
+			packagingLossLiters: defaultPackagingLoss,
+			coolingShrinkagePercent: 4.0,
 			grainAbsorptionRate: isAllInOneBoiler ? 0.8 : 0.96,
 			mashThicknessLitersPerKg: isAllInOneBoiler ? 2.7 : 3.0,
 			recoverMashTunDeadSpace: isAllInOneBoiler
@@ -174,11 +185,22 @@
 		recipe ? calculateApparentAttenuation(recipe.originalGravity, recipe.finalGravity) : 0
 	);
 
+	let targetPreBoilGravity = $derived(
+		recipe
+			? calculateTargetPreBoilGravity(
+					recipe.originalGravity,
+					waterSchedule.targetPostBoilVolumeLiters,
+					waterSchedule.targetPreBoilVolumeLiters
+				)
+			: null
+	);
+
 	let timingLabels = $derived<PrintableTimingLabels>({
 		rampLabel: t('batches.workspace.boil_step_ramp'),
 		whirlpoolLabel: t('batches.workspace.boil_step_whirlpool'),
 		flameoutLabel: t('batches.workspace.boil_step_flameout'),
 		minutesShortLabel: t('common.minutes_short'),
+		daysLabel: t('common.days'),
 		firstWortDurationText: t('formulator.usages.first_wort'),
 		rampDurationText: 'Ramp',
 		usages: {
@@ -232,17 +254,82 @@
 		return `${formatNumber(scaled, decimals)} ${item.unit}`;
 	}
 
+	let targetPitchTempC = $derived.by(() => {
+		if (recipe?.fermentationSteps && recipe.fermentationSteps.length > 0) {
+			return [...recipe.fermentationSteps].sort((a, b) => a.stepOrder - b.stepOrder)[0]
+				.targetTemperatureC;
+		}
+		return null;
+	});
+
+	let totalScaledFermentablesKg = $derived.by(() =>
+		fermentableIngredients.reduce(
+			(sum, item) => sum + normalizeFermentableToKg(item.amount, item.unit) * scaleFactor,
+			0
+		)
+	);
+
+	function getFermentablePercent(item: RecipeIngredientOutputDto): string {
+		if (totalScaledFermentablesKg <= 0) return '—';
+		const kg = normalizeFermentableToKg(item.amount, item.unit) * scaleFactor;
+		const pct = (kg / totalScaledFermentablesKg) * 100;
+		return `${formatNumber(pct, pct < 10 ? 1 : 0)}%`;
+	}
+
+	function formatMashStepType(type: string): string {
+		switch (type) {
+			case 'Infusion':
+				return t('mash_profile.type_infusion');
+			case 'Temperature':
+				return t('mash_profile.type_temperature');
+			case 'Decoction':
+				return t('mash_profile.type_decoction');
+			default:
+				return type;
+		}
+	}
+
+	function formatFermentationStepType(type: string): string {
+		switch (type) {
+			case 'Primary':
+				return t('fermentation_profile.type_primary');
+			case 'Secondary':
+				return t('fermentation_profile.type_secondary');
+			case 'Ramp':
+			case 'DiacetylRest':
+				return t('fermentation_profile.type_ramp');
+			case 'FreeRise':
+				return t('fermentation_profile.type_freerise');
+			case 'ColdCrash':
+				return t('fermentation_profile.type_coldcrash');
+			case 'Conditioning':
+				return t('fermentation_profile.type_conditioning');
+			default:
+				return type;
+		}
+	}
+
 	function formatIngredientLabel(item: RecipeIngredientOutputDto): string {
 		const name = getLocalizedIngredientName({ name: item.ingredientName });
 		const form = item.form ? getLocalizedIngredientForm(item.form) : '';
-		if (form) return `${name} (${form})`;
-		if (item.ingredientType === 'Fermentable') {
+		const details: string[] = [];
+		if (form) {
+			details.push(form);
+		} else if (item.ingredientType === 'Fermentable') {
 			const category = resolveFermentableCategory(item.fermentableCategory, item.ingredientName);
 			if (category !== 'Grain') {
-				return `${name} (${getLocalizedFermentableCategory(category)})`;
+				details.push(getLocalizedFermentableCategory(category));
 			}
 		}
-		return name;
+		if (
+			item.ingredientType === 'Hop' &&
+			item.alphaAcidPercent !== null &&
+			item.alphaAcidPercent !== undefined &&
+			item.alphaAcidPercent > 0
+		) {
+			details.push(`${formatNumber(item.alphaAcidPercent, 1)}% AA`);
+		}
+		return details.length > 0 ? `${name} (${details.join(', ')})` : name;
 	}
 
 	function handlePrint() {
@@ -494,6 +581,11 @@
 						</div>
 						<div class="font-mono text-lg font-extrabold text-zinc-950 print:text-sm">
 							{settings.formatVolume(waterSchedule.targetFermenterVolumeLiters, 1)}
+							{#if Math.abs(scaleFactor - 1) > 0.01}
+								<span class="ml-1 text-[10px] font-bold text-zinc-600">
+									({formatNumber(scaleFactor, 2)}×)
+								</span>
+							{/if}
 						</div>
 						{#if targetVolumeBasis === 'packaged'}
 							<div class="font-mono text-[10px] text-zinc-600">
@@ -555,7 +647,7 @@
 					<table class="w-full text-xs">
 						<thead>
 							<tr class="border-b border-zinc-200 text-left text-[10px] text-zinc-500 uppercase">
-								<th class="py-1">Metric</th>
+								<th class="py-1">{t('recipes.print_sheet.metric_col')}</th>
 								<th class="py-1">{t('recipes.print_sheet.target_col')}</th>
 								<th class="w-32 py-1">{t('recipes.print_sheet.measured_col')}</th>
 							</tr>
@@ -563,7 +655,9 @@
 						<tbody class="divide-y divide-zinc-200">
 							<tr>
 								<td class="py-1.5 font-medium">{t('recipes.print_sheet.pre_boil_gravity')}</td>
-								<td class="py-1.5 font-mono text-zinc-600">—</td>
+								<td class="py-1.5 font-mono font-bold">
+									{targetPreBoilGravity ? settings.formatGravity(targetPreBoilGravity) : '—'}
+								</td>
 								<td class="py-1.5"
 									><div class="h-4 border-b border-dashed border-zinc-400"></div></td
 								>
@@ -630,7 +724,7 @@
 					<table class="w-full text-xs">
 						<thead>
 							<tr class="border-b border-zinc-200 text-left text-[10px] text-zinc-500 uppercase">
-								<th class="py-1">Stage / Water</th>
+								<th class="py-1">{t('recipes.print_sheet.stage_water_col')}</th>
 								<th class="py-1">{t('recipes.print_sheet.target_col')}</th>
 								<th class="w-32 py-1">{t('recipes.print_sheet.measured_col')}</th>
 							</tr>
@@ -694,7 +788,12 @@
 									)}
 								</td>
 								<td class="py-1.5 font-mono font-bold">
-									{settings.formatVolume(waterSchedule.targetFermenterVolumeLiters, 1)}
+									{settings.formatVolume(
+										waterSchedule.targetFermenterVolumeLiters,
+										1
+									)}{targetPitchTempC !== null
+										? ` @ ${settings.formatTemperature(targetPitchTempC, 1)}`
+										: ''}
 								</td>
 								<td class="py-1.5"
 									><div class="h-4 border-b border-dashed border-zinc-400"></div></td
@@ -733,7 +832,8 @@
 									<th class="w-8 py-1 text-center">{t('recipes.print_sheet.done_col')}</th>
 									<th class="py-1">{t('recipes.print_sheet.ingredient_col')}</th>
 									<th class="py-1">{t('recipes.print_sheet.amount_col')}</th>
-									<th class="py-1">{t('recipes.print_sheet.stage_col')}</th>
+									<th class="w-14 py-1 text-right">%</th>
+									<th class="py-1 pl-3">{t('recipes.print_sheet.stage_col')}</th>
 								</tr>
 							</thead>
 							<tbody class="divide-y divide-zinc-200">
@@ -745,12 +845,26 @@
 										</td>
 										<td class="py-1.5 font-medium">{formatIngredientLabel(item)}</td>
 										<td class="py-1.5 font-mono font-bold">{formatScaledAmount(item)}</td>
-										<td class="py-1.5 text-zinc-600">
+										<td class="py-1.5 text-right font-mono text-zinc-600">
+											{getFermentablePercent(item)}
+										</td>
+										<td class="py-1.5 pl-3 text-zinc-600">
 											{formatPrintableStageTiming(item, timingLabels)}
 										</td>
 									</tr>
 								{/each}
 							</tbody>
+							<tfoot>
+								<tr class="border-t border-zinc-400 bg-zinc-50/70 font-bold">
+									<td></td>
+									<td class="py-1 text-zinc-700">{t('recipes.print_sheet.total_label')}</td>
+									<td class="py-1 font-mono">
+										{settings.formatGrainWeight(totalScaledFermentablesKg, 2)}
+									</td>
+									<td class="py-1 text-right font-mono">100%</td>
+									<td></td>
+								</tr>
+							</tfoot>
 						</table>
 					{/if}
 
@@ -814,21 +928,24 @@
 					</thead>
 					<tbody class="divide-y divide-zinc-200">
 						{#if recipe.mashSteps && recipe.mashSteps.length > 0}
-							{#each [...recipe.mashSteps].sort((a, b) => a.stepOrder - b.stepOrder) as step (step.id)}
+							{#each [...recipe.mashSteps].sort((a, b) => a.stepOrder - b.stepOrder) as step, idx (step.id)}
+								{@const stepWaterLiters = resolvePrintableMashStepWaterLiters(
+									step,
+									idx,
+									waterSchedule.strikeWaterLiters,
+									scaleFactor,
+									hasMashGrain
+								)}
 								<tr>
 									<td class="py-2 font-mono">{step.stepOrder}</td>
 									<td class="py-2 font-semibold">{step.name}</td>
-									<td class="py-2 text-zinc-600">{step.type}</td>
+									<td class="py-2 text-zinc-600">{formatMashStepType(step.type)}</td>
 									<td class="py-2 font-mono font-bold"
 										>{settings.formatTemperature(step.temperatureC)}</td
 									>
 									<td class="py-2 font-mono">{step.durationMinutes} min</td>
 									<td class="py-2 font-mono">
-										{step.infuseAmountLiters
-											? settings.formatVolume(step.infuseAmountLiters * scaleFactor, 1)
-											: step.stepOrder === 1
-												? settings.formatVolume(waterSchedule.strikeWaterLiters, 1)
-												: '—'}
+										{stepWaterLiters !== null ? settings.formatVolume(stepWaterLiters, 1) : '—'}
 									</td>
 									<td class="py-2"
 										><div class="h-4 border-b border-dashed border-zinc-400"></div></td
@@ -836,9 +953,13 @@
 									<td class="py-2"
 										><div class="h-4 border-b border-dashed border-zinc-400"></div></td
 									>
-									<td class="py-2"
-										><div class="h-4 border-b border-dashed border-zinc-400"></div></td
-									>
+									<td class="py-2">
+										{#if step.notes}
+											<span class="text-[10px] text-zinc-600">{step.notes}</span>
+										{:else}
+											<div class="h-4 border-b border-dashed border-zinc-400"></div>
+										{/if}
+									</td>
 									<td class="py-2 text-center">
 										<span class="inline-block h-3.5 w-3.5 border border-zinc-700 align-middle"
 										></span>
@@ -851,13 +972,13 @@
 								<td class="py-2 font-semibold"
 									>{t('recipes.print_sheet.default_single_infusion')}</td
 								>
-								<td class="py-2 text-zinc-600">Infusion</td>
+								<td class="py-2 text-zinc-600">{formatMashStepType('Infusion')}</td>
 								<td class="py-2 font-mono font-bold"
 									>{settings.formatTemperature(targetMashTempC)}</td
 								>
 								<td class="py-2 font-mono">60 min</td>
 								<td class="py-2 font-mono">
-									{settings.formatVolume(waterSchedule.strikeWaterLiters, 1)}
+									{hasMashGrain ? settings.formatVolume(waterSchedule.strikeWaterLiters, 1) : '—'}
 								</td>
 								<td class="py-2"><div class="h-4 border-b border-dashed border-zinc-400"></div></td>
 								<td class="py-2"><div class="h-4 border-b border-dashed border-zinc-400"></div></td>
@@ -959,7 +1080,7 @@
 									<td class="py-1.5 font-medium">{formatIngredientLabel(item)}</td>
 									<td class="py-1.5 font-mono font-bold">{formatScaledAmount(item)}</td>
 									<td class="py-1.5 text-zinc-600">
-										{item.usage}{item.durationMinutes ? ` (${item.durationMinutes} min/days)` : ''}
+										{formatPrintableStageTiming(item, timingLabels)}
 									</td>
 								</tr>
 							{/each}
@@ -997,7 +1118,7 @@
 								<tr>
 									<td class="py-2 font-mono">{fstep.stepOrder}</td>
 									<td class="py-2 font-semibold">{fstep.name}</td>
-									<td class="py-2 text-zinc-600">{fstep.type}</td>
+									<td class="py-2 text-zinc-600">{formatFermentationStepType(fstep.type)}</td>
 									<td class="py-2 font-mono font-bold">
 										{settings.formatTemperature(fstep.targetTemperatureC)}
 									</td>
@@ -1044,7 +1165,7 @@
 					</thead>
 					<tbody class="divide-y divide-zinc-200">
 						{#each gravityLogRows as rowNum, idx (rowNum)}
-							<tr class={idx >= 4 ? 'print:hidden' : ''}>
+							<tr class={idx >= 6 ? 'print:hidden' : ''}>
 								<td class="py-2.5"
 									><div class="h-4 border-b border-dashed border-zinc-300"></div></td
 								>
@@ -1095,41 +1216,49 @@
 		}
 
 		.brew-sheet-canvas {
+			display: flex !important;
+			flex-direction: column !important;
+			min-height: 276mm !important;
+			gap: 8px !important;
 			background: #ffffff !important;
 			color: #09090b !important;
 			box-shadow: none !important;
 			padding: 0 !important;
-			font-size: 9px !important;
-			line-height: 1.15 !important;
+			font-size: 10.5px !important;
+			line-height: 1.3 !important;
 			-webkit-print-color-adjust: exact;
 			print-color-adjust: exact;
 		}
 
+		.brew-sheet-canvas > :global(.sheet-section:last-of-type) {
+			flex: 1 0 auto !important;
+		}
+
 		.brew-sheet-canvas :global(h3) {
-			font-size: 9.5px !important;
-			margin-bottom: 2px !important;
-			padding-bottom: 1px !important;
+			font-size: 11px !important;
+			margin-bottom: 4px !important;
+			padding-bottom: 2px !important;
 			break-after: avoid;
 			page-break-after: avoid;
 		}
 
 		.brew-sheet-canvas :global(h4) {
-			font-size: 9px !important;
-			margin-bottom: 1px !important;
+			font-size: 10px !important;
+			margin-bottom: 3px !important;
 			break-after: avoid;
 			page-break-after: avoid;
 		}
 
 		.brew-sheet-canvas :global(table) {
-			font-size: 9px !important;
-			margin-bottom: 3px !important;
+			font-size: 10px !important;
+			margin-bottom: 6px !important;
 		}
 
 		.brew-sheet-canvas :global(th),
 		.brew-sheet-canvas :global(td) {
-			padding-top: 1.5px !important;
-			padding-bottom: 1.5px !important;
-			line-height: 1.15 !important;
+			padding-top: 3.5px !important;
+			padding-bottom: 3.5px !important;
+			line-height: 1.25 !important;
 		}
 
 		.brew-sheet-canvas :global(tr) {
@@ -1139,22 +1268,24 @@
 
 		.brew-sheet-canvas :global(.writein-line),
 		.brew-sheet-canvas :global(td > div.border-b) {
-			height: 9px !important;
-			margin-top: 1px !important;
+			height: 14px !important;
+			margin-top: 2px !important;
 		}
 
 		.brew-sheet-canvas :global(td span.border) {
-			height: 9px !important;
-			width: 9px !important;
+			height: 11px !important;
+			width: 11px !important;
 		}
 
 		.sheet-section {
-			padding: 4px 6px !important;
+			padding: 8px 10px !important;
+			margin-top: 0 !important;
+			margin-bottom: 0 !important;
 		}
 
 		@page {
 			size: A4 portrait;
-			margin: 5mm 7mm;
+			margin: 8mm 10mm;
 		}
 	}
 </style>

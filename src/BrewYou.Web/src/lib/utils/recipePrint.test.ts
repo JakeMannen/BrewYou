@@ -4,7 +4,9 @@ import path from 'path';
 import type { RecipeIngredientOutputDto } from '$lib/types/api';
 import {
 	buildPrintableBoilSchedule,
+	calculateTargetPreBoilGravity,
 	formatPrintableStageTiming,
+	resolvePrintableMashStepWaterLiters,
 	splitPrintableStageIngredients,
 	type PrintableTimingLabels
 } from './recipePrint';
@@ -19,6 +21,7 @@ const testLabels: PrintableTimingLabels = {
 	whirlpoolLabel: 'Whirlpool',
 	flameoutLabel: 'Flameout (0m)',
 	minutesShortLabel: 'min',
+	daysLabel: 'days',
 	firstWortDurationText: 'First Wort',
 	rampDurationText: 'Ramp',
 	usages: {
@@ -193,6 +196,88 @@ describe('recipePrint helpers', () => {
 		expect(formatPrintableStageTiming({ usage: 'Bottling', durationMinutes: 0 }, testLabels)).toBe(
 			'Bottling'
 		);
+		expect(formatPrintableStageTiming({ usage: 'DryHop', durationMinutes: 4320 }, testLabels)).toBe(
+			'Dry Hop • 3 days'
+		);
+		expect(formatPrintableStageTiming({ usage: 'DryHop', durationMinutes: 5 }, testLabels)).toBe(
+			'Dry Hop • 5 days'
+		);
+		expect(
+			formatPrintableStageTiming({ usage: 'Primary', durationMinutes: 20160 }, testLabels)
+		).toBe('Primary • 14 days');
+	});
+
+	it('resolves first mash step water to calculated strike water even when recipe has stale infuseAmountLiters', () => {
+		// Step 1 with conflicting BeerXML/recipe infuseAmountLiters must use calculated strikeWaterLiters
+		expect(
+			resolvePrintableMashStepWaterLiters(
+				{ type: 'Infusion', infuseAmountLiters: 15.0 },
+				0,
+				17.9,
+				1.0,
+				true
+			)
+		).toBe(17.9);
+
+		// Step 1 as Temperature step still starts with strike water
+		expect(
+			resolvePrintableMashStepWaterLiters(
+				{ type: 'Temperature', infuseAmountLiters: null },
+				0,
+				17.9,
+				1.0,
+				true
+			)
+		).toBe(17.9);
+
+		// Subsequent Infusion step scales its infuseAmountLiters
+		expect(
+			resolvePrintableMashStepWaterLiters(
+				{ type: 'Infusion', infuseAmountLiters: 4.0 },
+				1,
+				17.9,
+				1.25,
+				true
+			)
+		).toBe(5.0);
+
+		// Subsequent Temperature or Decoction step adds no new water even if infuseAmountLiters is set
+		expect(
+			resolvePrintableMashStepWaterLiters(
+				{ type: 'Temperature', infuseAmountLiters: 4.0 },
+				1,
+				17.9,
+				1.0,
+				true
+			)
+		).toBeNull();
+		expect(
+			resolvePrintableMashStepWaterLiters(
+				{ type: 'Decoction', infuseAmountLiters: 4.0 },
+				1,
+				17.9,
+				1.0,
+				true
+			)
+		).toBeNull();
+
+		// Extract / zero-grain recipe has no mash strike water
+		expect(
+			resolvePrintableMashStepWaterLiters(
+				{ type: 'Infusion', infuseAmountLiters: 15.0 },
+				0,
+				24.0,
+				1.0,
+				false
+			)
+		).toBeNull();
+	});
+
+	it('calculates target pre-boil gravity from target OG and cold post/pre-boil volumes', () => {
+		// OG 1.050, post-boil 21.5 L, pre-boil 24.4 L -> 1 + 0.050 * (21.5 / 24.4) = 1.044
+		expect(calculateTargetPreBoilGravity(1.05, 21.5, 24.4)).toBe(1.044);
+		expect(calculateTargetPreBoilGravity(1.0, 21.5, 24.4)).toBeNull();
+		expect(calculateTargetPreBoilGravity(1.05, 0, 24.4)).toBeNull();
 	});
 });
 
@@ -215,6 +300,11 @@ describe('Fermentable boil timing & printable recipe UI integration', () => {
 		expect(content).toContain('splitPrintableStageIngredients');
 		expect(content).toContain('print:grid-cols-2');
 		expect(content).toContain('size: A4 portrait');
+		expect(content).toContain('min-height: 276mm !important');
+		expect(content).toContain('coolingShrinkagePercent: 4.0');
+		expect(content).toContain('resolvePrintableMashStepWaterLiters');
+		expect(content).toContain('calculateTargetPreBoilGravity');
+		expect(content).not.toContain('min/days');
 		expect(content).not.toContain('data-testid="print-packaging-section"');
 	});
 
@@ -229,6 +319,11 @@ describe('Fermentable boil timing & printable recipe UI integration', () => {
 		const cssContent = fs.readFileSync(cssPath, 'utf8');
 		expect(cssContent).toContain('@media print');
 		expect(cssContent).toContain('overflow: visible !important');
+
+		// Regression guard: ensure no modal/component leaks an unscoped global body print-hide rule
+		const qrModalPath = path.resolve(__dirname, '../components/batches/BatchQrModal.svelte');
+		const qrModalContent = fs.readFileSync(qrModalPath, 'utf8');
+		expect(qrModalContent).not.toMatch(/:global\(\s*body\s+\*\s*\)/);
 	});
 
 	it('normalizes grain weights and shows fermentable boil timing on recipe detail route', () => {
@@ -241,7 +336,13 @@ describe('Fermentable boil timing & printable recipe UI integration', () => {
 
 	it('maintains 100% i18n parity for new print_sheet keys across all 5 locales', () => {
 		const locales = [en, sv, de, fr, es];
-		const requiredKeys = ['fermentables_bill_title', 'mash_additions_title'];
+		const requiredKeys = [
+			'fermentables_bill_title',
+			'mash_additions_title',
+			'metric_col',
+			'stage_water_col',
+			'total_label'
+		];
 
 		for (const loc of locales) {
 			for (const key of requiredKeys) {

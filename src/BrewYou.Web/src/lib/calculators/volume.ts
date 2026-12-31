@@ -124,8 +124,10 @@ export function calculateWaterRequirements(input: VolumeCalculationInput): Volum
 		spargeWater = 0;
 	}
 
+	const effectiveTotalWater = Math.max(totalWater, strikeWater + spargeWater);
+
 	return {
-		totalWaterLiters: roundTo(totalWater, 2),
+		totalWaterLiters: roundTo(effectiveTotalWater, 2),
 		strikeWaterLiters: roundTo(strikeWater, 2),
 		spargeWaterLiters: roundTo(spargeWater, 2),
 
