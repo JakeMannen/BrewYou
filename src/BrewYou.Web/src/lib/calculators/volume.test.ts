@@ -47,6 +47,7 @@ describe('calculateWaterRequirements', () => {
 
 		expect(result.spargeWaterLiters).toBe(0);
 		expect(result.strikeWaterLiters).toBe(36.0); // 4.5 * 8.0
+		expect(result.totalWaterLiters).toBe(36.0); // totalWater must always equal strike + sparge
 	});
 
 	it('uses fermenter basis by default when targetBasis is omitted', () => {

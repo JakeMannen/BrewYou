@@ -330,11 +330,11 @@
 
 <style>
 	@media print {
-		:global(body *) {
+		:global(body:has([data-testid='batch-qr-modal']) *) {
 			visibility: hidden !important;
 		}
-		.print-label-card,
-		.print-label-card * {
+		:global(body:has([data-testid='batch-qr-modal'])) .print-label-card,
+		:global(body:has([data-testid='batch-qr-modal'])) .print-label-card * {
 			visibility: visible !important;
 		}
 		.print-label-card {
